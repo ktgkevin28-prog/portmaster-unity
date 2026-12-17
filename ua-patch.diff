@@ -57,6 +57,96 @@
          }
      }
      if (g_trace && m->ps.ret != 'V') {
+@@ -1644,6 +1659,77 @@
+     return r;
+ }
+ 
++/* ---- The method a JVM's reflection would find ---------------------------------------------------------------
++ * Unity's AndroidJavaObject.Call/CallStatic names the runtime class of each argument in the signature it asks
++ * for ("Lcom.unity3d.player.UnityPlayerActivity;" where the method takes an Activity or a Context; "Ljava/lang/Object;"
++ * for a null, and as the return type of a call that wants an AndroidJavaObject) and falls back to reflection when
++ * that exact signature is not there. The same here: when nothing has the exact signature, a defined method of the
++ * same name and static-ness whose parameters take each argument (the same primitive, or an object of that class or
++ * a subclass; a null/Object argument fits any object) and whose return is of the same kind (the requested return
++ * is the class or a super of the defined one; Object fits any object). */
++static const char *lz_type(const char *p, char *buf, size_t cap)
++{
++    if (!*p || *p == ')') return NULL;
++    const char *s = p;
++    while (*p == '[') p++;
++    if (*p == 'L') { while (*p && *p != ';') p++; if (*p) p++; }
++    else if (*p) p++;
++    size_t n = (size_t)(p - s);
++    if (n >= cap) n = cap - 1;
++    memcpy(buf, s, n);
++    buf[n] = 0;
++    return p;
++}
++static void lz_name(const char *t, char *out, size_t cap)   /* "Lcom.a.B;" -> "com/a/B"; arrays stay as they are */
++{
++    size_t n = 0;
++    if (t[0] == 'L') { t++; for (; *t && *t != ';' && n + 1 < cap; t++) out[n++] = *t == '.' ? '/' : *t; }
++    else for (; *t && n + 1 < cap; t++) out[n++] = *t == '.' ? '/' : *t;
++    out[n] = 0;
++}
++static int lz_type_ok(const char *req, const char *def, int is_ret)
++{
++    if (!strcmp(req, def)) return 1;
++    int ro = req[0] == 'L' || req[0] == '[', dobj = def[0] == 'L' || def[0] == '[';
++    if (!ro || !dobj) return 0;                                  /* a primitive must be the same */
++    char rn[256], dn[256];
++    lz_name(req, rn, sizeof rn);
++    lz_name(def, dn, sizeof dn);
++    if (!strcmp(rn, dn)) return 1;
++    if (!is_ret && (!strcmp(rn, "java/lang/Object") || !strcmp(dn, "java/lang/Object"))) return 1;
++    if (is_ret && !strcmp(rn, "java/lang/Object")) return 1;
++    if (req[0] == '[' || def[0] == '[') return 0;
++    fj_class *rc = class_get(rn, 0), *dc = class_get(dn, 0);
++    if (!rc || !dc) return 0;
++    return is_ret ? class_is_sub(dc, rc, 0) : class_is_sub(rc, dc, 0);
++}
++static int lz_sig_ok(const char *req, const char *def)
++{
++    if (*req != '(' || *def != '(') return 0;
++    const char *a = req + 1, *b = def + 1;
++    char ta[320], tb[320];
++    for (;;) {
++        const char *na = lz_type(a, ta, sizeof ta), *nb = lz_type(b, tb, sizeof tb);
++        if (!na || !nb) { if (na || nb) return 0; break; }
++        if (!lz_type_ok(ta, tb, 0)) return 0;
++        a = na; b = nb;
++    }
++    if (*a != ')' || *b != ')') return 0;
++    if (!lz_type(a + 1, ta, sizeof ta) || !lz_type(b + 1, tb, sizeof tb)) return 0;
++    return lz_type_ok(ta, tb, 1);
++}
++static fj_method *method_find_loose(fj_class *c, const char *name, const char *sig, int is_static, int depth)
++{
++    if (!c || depth > 64) return NULL;
++    for (fj_method *m = c->methods; m; m = m->next)
++        if (!m->placeholder && m->is_static == is_static && !strcmp(m->name, name) && lz_sig_ok(sig, m->sig)) return m;
++    fj_method *r = method_find_loose(c->super, name, sig, is_static, depth + 1);
++    if (r) return r;
++    for (fj_iface *i = c->ifaces; i; i = i->next)
++        if ((r = method_find_loose(i->cls, name, sig, is_static, depth + 1))) return r;
++    return NULL;
++}
++
+ static jmethodID get_method(jclass cls, const char *name, const char *sig, int is_static, const char *api)
+ {
+     fj_class *c = CL(cls);
+@@ -1651,6 +1737,11 @@
+     LOCK();
+     int ctor = !strcmp(name, "<init>");
+     fj_method *m = ctor ? method_in(c, name, sig, is_static) : method_find(c, name, sig, is_static, 0);
++    if (!m && !ctor && !method_in(c, name, sig, is_static)) {
++        m = method_find_loose(c, name, sig, is_static, 0);
++        static int nlog;
++        if (m && nlog++ < 60) fj_log("method %s.%s%s: the defined %s%s is used", c->name, name, sig, m->name, m->sig);
++    }
+     if (!m) {
+         m = method_in(c, name, sig, is_static);
+         if (!m) {
 --- a/runtime/jni/up_services.c
 +++ b/runtime/jni/up_services.c
 @@ -609,6 +609,111 @@
