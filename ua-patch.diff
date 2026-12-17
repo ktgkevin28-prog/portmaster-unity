@@ -1,0 +1,197 @@
+--- a/runtime/jni/fakejni.h
++++ b/runtime/jni/fakejni.h
+@@ -55,6 +55,12 @@
+ jclass   fj_class_define(const char *name, const char *super_name);
+ jclass   fj_class_find(const char *name);           /* NULL if not defined or placeholder */
+ void     fj_class_implements(const char *name, const char *iface);
++/* a class whose calls nobody implemented go to fn (by method name and signature) before the "UNIMPLEMENTED ->
++ * default" answer: it returns 1 and sets *ret when it answered (an SDK's fluent builder, a listener to be called),
++ * 0 to leave the default. self is the object, or the class for a static call. */
++typedef int (*fj_catchall_fn)(JNIEnv *env, jobject self, const char *name, const char *sig,
++                              const jvalue *args, jvalue *ret);
++void     fj_class_catchall(const char *name, fj_catchall_fn fn);
+ void     fj_class_absent(const char *name);         /* FindClass -> NULL + exception      */
+ const char *fj_class_name(jclass cls);              /* "java/lang/String"                 */
+ jclass   fj_object_class(jobject obj);
+--- a/runtime/jni/fakejni.c
++++ b/runtime/jni/fakejni.c
+@@ -113,6 +113,7 @@
+     int absent;
+     int is_array;
+     unsigned long lookups;
++    fj_catchall_fn catchall;  /* answers for calls nobody implemented (fj_class_catchall) */
+ } fj_class;
+ 
+ typedef struct fj_thread {
+@@ -593,6 +594,16 @@
+     return (c && !c->placeholder && !c->absent) ? (jclass)c : NULL;
+ }
+ 
++void fj_class_catchall(const char *name, fj_catchall_fn fn)
++{
++    fj_init();
++    LOCK();
++    fj_class *c = class_get(name, 0);
++    if (!c) c = (fj_class *)fj_class_define(name, NULL);
++    c->catchall = fn;
++    UNLOCK();
++}
++
+ void fj_class_implements(const char *name, const char *iface)
+ {
+     fj_init();
+@@ -1199,11 +1210,15 @@
+     } else if (o && o->cls == C_Proxy) {
+         r = proxy_invoke(env, o, m, args);
+     } else {
++        int handled = 0;
++        if (t->cls && t->cls->catchall)
++            handled = t->cls->catchall(env, kind == CALL_STATIC ? (jobject)t->cls : self, t->name, t->sig, args, &r);
+         if (!m->warned) {
+             m->warned = 1;
+             char a[1024];
+             fmt_args(&m->ps, args, a, sizeof a);
+-            fj_log("UNIMPLEMENTED call %s.%s%s (%s) -> default", m->cls->name, m->name, m->sig, a);
++            fj_log("%s call %s.%s%s (%s) -> %s", handled ? "ANSWERED" : "UNIMPLEMENTED", m->cls->name, m->name, m->sig, a,
++                   handled ? "by the class's catch-all" : "default");
+         }
+     }
+     if (g_trace && m->ps.ret != 'V') {
+--- a/runtime/jni/up_services.c
++++ b/runtime/jni/up_services.c
+@@ -609,6 +609,111 @@
+ H(ci_iv)      { cipher_ctx *c = fj_data(self); return fj_l(c && c->mode != C_ECB ? bytes(c->iv, 16) : NULL); }
+ H(ci_block_size) { return fj_i(16); }
+ 
++/* ---- Ad and store SDKs of a phone without Google services ------------------------------------------
++ * Google Mobile Ads (AdMob), Unity Ads and Voxel Busters' Essential Kit (billing, cloud save, game services: its
++ * Java half is in the APK, which does not run). Their C# reaches them through AndroidJavaObject: a call nobody
++ * answers returns null, which breaks the fluent builders (builder = builder.Call(...) is null for the next call:
++ * a NullReferenceException that ends the game's start-up) and leaves every listener waiting for a callback that
++ * never comes (a start-up that waits for the ad SDK, the store or the sign-in stays on its fade to black).
++ * Answered as such a phone answers: the builder returns itself, the ads SDK reports itself initialised with no
++ * adapters, Unity Ads, the store, cloud save and the sign-in report a failure. Nothing is granted: no purchase,
++ * no sign-in, no ad. Each class's methods not named here keep the default answer. */
++#define ADS "com/google/android/gms/ads"
++#define EK  "com/voxelbusters/essentialkit"
++enum { SVC_ADS_INIT, SVC_UNITY_ADS_FAIL, SVC_EK_FAILURE, SVC_EK_FAILED_STR };
++struct svc_call { jobject listener; int kind; };
++static void svc_cb(void *p)
++{
++    struct svc_call *c = p;
++    fj_push_frame();
++    switch (c->kind) {
++    case SVC_ADS_INIT:
++        fj_call(c->listener, "onInitializationComplete", "(L" ADS "/initialization/InitializationStatus;)V",
++                fj_new_by_name(ADS "/initialization/InitializationStatus", NULL, NULL));
++        break;
++    case SVC_UNITY_ADS_FAIL:
++        fj_call(c->listener, "onInitializationFailed",
++                "(Lcom/unity3d/ads/UnityAds$UnityAdsInitializationError;Ljava/lang/String;)V",
++                fj_new_by_name("com/unity3d/ads/UnityAds$UnityAdsInitializationError", NULL, NULL),
++                fj_string("Unity Ads is not available on this device"));
++        break;
++    case SVC_EK_FAILURE:
++        fj_call(c->listener, "onFailure", "(L" EK "/utilities/common/ErrorInfo;)V",
++                fj_new_by_name(EK "/utilities/common/ErrorInfo", NULL, NULL));
++        break;
++    case SVC_EK_FAILED_STR:
++        fj_call(c->listener, "onFailed", "(Ljava/lang/String;)V", fj_string("Google Play Games is not on this device"));
++        break;
++    }
++    fj_pop_frame();
++    fj_release(c->listener);
++    free(c);
++}
++static void svc_post(jobject listener, int kind)
++{
++    if (!listener) return;
++    struct svc_call *c = malloc(sizeof *c);
++    if (!c) return;
++    *c = (struct svc_call){ fj_global(listener), kind };
++    looper_post(&L_ui, svc_cb, c, NULL, 0);
++}
++/* the last object argument of a call (the listener of ...initialize(..., listener)), from its signature */
++static jobject last_obj_arg(const char *sig, const jvalue *a)
++{
++    jobject last = NULL;
++    int i = 0;
++    for (const char *p = sig + 1; *p && *p != ')'; i++) {
++        while (*p == '[') p++;
++        if (*p == 'L') { while (*p && *p != ';') p++; }
++        if (*p) p++;
++        last = a[i].l;
++    }
++    return last;
++}
++static int ads_builder_any(JNIEnv *env, jobject self, const char *name, const char *sig, const jvalue *a, jvalue *r)
++{
++    const char *rt = strrchr(sig, ')');
++    if (!strcmp(name, "build")) { *r = fj_l(fj_new_by_name(ADS "/RequestConfiguration", NULL, NULL)); return 1; }
++    if (rt && rt[1] == 'L') { *r = fj_l(self); return 1; }      /* a fluent setter returns the builder */
++    return 0;
++}
++static int ads_any(JNIEnv *env, jobject self, const char *name, const char *sig, const jvalue *a, jvalue *r)
++{
++    if (strcmp(name, "initialize")) return 0;
++    up_log("Google Mobile Ads: initialize answers at once, with no adapters");
++    svc_post(last_obj_arg(sig, a), SVC_ADS_INIT);
++    return 1;
++}
++H(ads_status_map) { return fj_l(fj_new_by_name("java/util/HashMap", NULL, NULL)); }
++static int unity_ads_any(JNIEnv *env, jobject self, const char *name, const char *sig, const jvalue *a, jvalue *r)
++{
++    if (strcmp(name, "initialize")) return 0;
++    up_log("Unity Ads: initialize reports a failure");
++    svc_post(last_obj_arg(sig, a), SVC_UNITY_ADS_FAIL);
++    return 1;
++}
++static int ek_billing_any(JNIEnv *env, jobject self, const char *name, const char *sig, const jvalue *a, jvalue *r)
++{
++    if (strcmp(name, "fetchProductDetails")) return 0;
++    up_log("Essential Kit billing: fetchProductDetails reports a failure (no store)");
++    svc_post(last_obj_arg(sig, a), SVC_EK_FAILURE);
++    return 1;
++}
++static int ek_cloud_any(JNIEnv *env, jobject self, const char *name, const char *sig, const jvalue *a, jvalue *r)
++{
++    if (strcmp(name, "initialise")) return 0;
++    up_log("Essential Kit cloud services: initialise reports a failure (no Play Games)");
++    svc_post(last_obj_arg(sig, a), SVC_EK_FAILED_STR);
++    return 1;
++}
++static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char *sig, const jvalue *a, jvalue *r)
++{
++    if (strcmp(name, "authenticate")) return 0;
++    up_log("Essential Kit game services: authenticate reports a failure (no Play Games)");
++    svc_post(last_obj_arg(sig, a), SVC_EK_FAILURE);
++    return 1;
++}
++
+ void up_services_register(void)
+ {
+     /* Play Billing */
+@@ -785,4 +890,23 @@
+     CLS("java/security/InvalidKeyException", "java/lang/Exception");
+     CLS("javax/crypto/BadPaddingException", "java/lang/Exception");
+     CLS("javax/crypto/IllegalBlockSizeException", "java/lang/Exception");
++
++    /* AdMob, Unity Ads, Essential Kit */
++    CLS(ADS "/RequestConfiguration", NULL);
++    CLS(ADS "/RequestConfiguration$Builder", NULL);
++    fj_class_catchall(ADS "/RequestConfiguration$Builder", ads_builder_any);
++    CLS(ADS "/MobileAds", NULL);
++    fj_class_catchall(ADS "/MobileAds", ads_any);
++    CLS(ADS "/initialization/InitializationStatus", NULL);
++    M(ADS "/initialization/InitializationStatus", "getAdapterStatusMap", "()Ljava/util/Map;", ads_status_map);
++    CLS("com/unity3d/ads/UnityAds", NULL);
++    CLS("com/unity3d/ads/UnityAds$UnityAdsInitializationError", NULL);
++    fj_class_catchall("com/unity3d/ads/UnityAds", unity_ads_any);
++    CLS(EK "/utilities/common/ErrorInfo", NULL);
++    CLS(EK "/billingservices/providers/google/GoogleBillingServices", NULL);
++    fj_class_catchall(EK "/billingservices/providers/google/GoogleBillingServices", ek_billing_any);
++    CLS(EK "/cloudservices/CloudServices", NULL);
++    fj_class_catchall(EK "/cloudservices/CloudServices", ek_cloud_any);
++    CLS(EK "/gameservices/GameServices", NULL);
++    fj_class_catchall(EK "/gameservices/GameServices", ek_games_any);
+ }
