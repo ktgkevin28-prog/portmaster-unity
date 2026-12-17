@@ -195,3 +195,39 @@
 +    CLS(EK "/gameservices/GameServices", NULL);
 +    fj_class_catchall(EK "/gameservices/GameServices", ek_games_any);
  }
+--- a/runtime/host/ua_host.c
++++ b/runtime/host/ua_host.c
+@@ -770,6 +770,13 @@
+     cfg.width = ANativeWindow_getWidth(win);
+     cfg.height = ANativeWindow_getHeight(win);
+     cfg.density_dpi = 160;
++    // UA_DENSITY_DPI=<80..640>: the DPI Unity is told. A player set to scale its resolution to a target DPI
++    // (Android "Fixed DPI") draws at target/dpi of the window where that is below 1 (140 at 160 dpi: 87.5 %,
++    // and a software scaling blit); a DPI at or under the target keeps the window's own size.
++    if (getenv("UA_DENSITY_DPI") && atoi(getenv("UA_DENSITY_DPI")) >= 80 && atoi(getenv("UA_DENSITY_DPI")) <= 640) {
++        cfg.density_dpi = atoi(getenv("UA_DENSITY_DPI"));
++        fprintf(stderr, "[host] density %d dpi (UA_DENSITY_DPI)\n", cfg.density_dpi);
++    }
+     cfg.refresh_rate = display_refresh_rate() > 0 ? (float)display_refresh_rate() : 60.f;
+     android_vsync_set_refresh_rate(cfg.refresh_rate);   // the NDK's and Java's Choreographer: one clock
+     // 2021.1+ Android players pace at targetFrameRate only (-1: 30 fps); converted desktop data gets
+--- a/runtime/host/fbdev.c
++++ b/runtime/host/fbdev.c
+@@ -668,8 +668,16 @@
+ static void set_crop(int w, int h)
+ {
+     int cw = 0, ch = 0;
++    // UA_NO_CROP=1: never crop the pans to a smaller window (a driver whose surface stays the screen's size
++    // when a game asks for a smaller one: the display engine would show only the top left part, enlarged)
++    static int no_crop = -1;
++    if (no_crop < 0) {
++        const char *e = getenv("UA_NO_CROP");
++        no_crop = e && *e == '1';
++        if (no_crop) fprintf(stderr, "[fbdev] UA_NO_CROP: the pans always show the whole buffer\n");
++    }
+     // (the GPU scaler draws the smaller window over the whole screen: no crop)
+-    if (!g_gw && g_fb_w > 0 && w > 0 && h > 0 && w <= g_fb_w && h <= g_fb_h && (w < g_fb_w || h < g_fb_h)) { cw = w; ch = h; }
++    if (!no_crop && !g_gw && g_fb_w > 0 && w > 0 && h > 0 && w <= g_fb_w && h <= g_fb_h && (w < g_fb_w || h < g_fb_h)) { cw = w; ch = h; }
+     if (cw == g_cw && ch == g_ch) return;
+     g_cw = cw;
+     g_ch = ch;
