@@ -1,4 +1,4 @@
-name: .github/workflows/
+name: .github/workflows/build-ua-host.yml.
 
 # Dijalankan manual: tab Actions -> "Build patched ua_host (arm64)" -> Run workflow.
 # Pakai runner arm64 GitHub (gratis untuk repo publik), jadi build-nya native, tanpa emulasi.
