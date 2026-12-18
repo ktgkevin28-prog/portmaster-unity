@@ -1,38 +1,37 @@
-name: Build patched ua_host (arm64)
+name: Build ua_host + pmu (arm64)
+
+# Taruh file ini di fork lu: .github/workflows/build-ua-host.yml
+# Jalankan dari tab Actions -> "Build ua_host + pmu (arm64)" -> Run workflow.
+# Tidak ada file game/APK di sini. Hasil build ada di Artifacts.
 
 on:
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
+    runs-on: ubuntu-24.04-arm   # runner arm64 native, tanpa emulasi
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
-          submodules: recursive
+          submodules: recursive   # wajib: runtime/thirdparty/libhybris
 
-      - name: Terapkan patch (ua-patch.diff)
-        run: |
-          test -f ua-patch.diff
-          patch -p1 < ua-patch.diff
-          git status --short
+      - name: Build runtime (ua_host, di Docker arm64)
+        run: bash runtime/build.sh
 
-      - name: Build runtime (docker, arm64)
-        run: |
-          docker version
-          sh runtime/build.sh
+      - name: Build pmu (static aarch64)
+        run: bash setup-rs/tools/build_pmu.sh "$PWD/out/pmu"
 
       - name: Kumpulkan hasil
         run: |
           mkdir -p dist
-          cp runtime/host/out/arm64/ua_host dist/ua_host64
-          file dist/ua_host64 || true
-          sha256sum dist/ua_host64
+          cp runtime/host/out/arm64/ua_host dist/
+          find out/pmu -maxdepth 2 -type f -name pmu -exec cp {} dist/ \;
+          file dist/* || true
           ls -la dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ua_host64
-          path: dist/ua_host64
+          name: ua-host-arm64
+          path: dist/
           if-no-files-found: error
