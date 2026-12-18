@@ -1,8 +1,7 @@
 name: Build ua_host + pmu (arm64)
 
-# Taruh file ini di fork lu: .github/workflows/build-ua-host.yml
-# Jalankan dari tab Actions -> "Build ua_host + pmu (arm64)" -> Run workflow.
-# Tidak ada file game/APK di sini. Hasil build ada di Artifacts.
+# Taruh di fork: .github/workflows/main.yml (atau nama lain).
+# Run dari tab Actions. Tidak ada file game/APK di sini. Hasil ada di Artifacts.
 
 on:
   workflow_dispatch:
@@ -10,7 +9,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04-arm   # runner arm64 native, tanpa emulasi
-    timeout-minutes: 120
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,19 +18,44 @@ jobs:
       - name: Build runtime (ua_host, di Docker arm64)
         run: bash runtime/build.sh
 
-      - name: Build pmu (static aarch64)
-        run: bash setup-rs/tools/build_pmu.sh "$PWD/out/pmu"
-
-      - name: Kumpulkan hasil
+      - name: Simpan ua_host dulu
         run: |
           mkdir -p dist
           cp runtime/host/out/arm64/ua_host dist/
-          find out/pmu -maxdepth 2 -type f -name pmu -exec cp {} dist/ \;
-          file dist/* || true
           ls -la dist
 
       - uses: actions/upload-artifact@v4
         with:
           name: ua-host-arm64
+          path: dist/
+          if-no-files-found: error
+
+      # build_pmu.sh butuh image Docker "ua-rust" yang harus dibuat dulu (3 langkah)
+      - name: Ambil 7-Zip milik PortMaster
+        run: |
+          mkdir -p rustctx
+          curl -fsSL -o PortMaster.zip https://github.com/PortsMaster/PortMaster-GUI/releases/latest/download/PortMaster.zip
+          unzip -j PortMaster.zip PortMaster/7zzs.aarch64 -d rustctx
+          ls -la rustctx
+
+      - name: Build image Docker ua-rust
+        run: |
+          docker build --platform linux/arm64 -t ua-port-rehearse tools/port/rehearse
+          cp setup-rs/docker/Dockerfile rustctx/Dockerfile
+          docker build --platform linux/arm64 -t ua-rust -f rustctx/Dockerfile rustctx
+          docker build --platform linux/arm64 -t ua-rust -f setup-rs/docker/Dockerfile.gcc10 setup-rs/docker
+
+      - name: Build pmu (static aarch64)
+        run: bash setup-rs/tools/build_pmu.sh "$PWD/out/pmu"
+
+      - name: Kumpulkan pmu
+        run: |
+          cp out/pmu/pmu dist/
+          file dist/* || true
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ua-host-dan-pmu-arm64
           path: dist/
           if-no-files-found: error
