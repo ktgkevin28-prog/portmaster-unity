@@ -1,0 +1,46 @@
+name: Build patched ua_host (arm64)
+
+# Jalankan manual: tab Actions -> "Build patched ua_host (arm64)" -> Run workflow.
+# Runner arm64 GitHub (gratis untuk repo publik), build native tanpa emulasi.
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Terapkan patch (ua-patch.diff lalu ua-patch2.diff)
+        run: |
+          for p in ua-patch.diff ua-patch2.diff; do
+            test -f "$p"
+            if patch -p1 -R --dry-run -s < "$p" >/dev/null 2>&1; then
+              echo "$p sudah ada di source, dilewati"
+            else
+              patch -p1 < "$p"
+            fi
+          done
+          git status --short
+
+      - name: Build runtime (docker, arm64)
+        run: |
+          docker version
+          sh runtime/build.sh
+
+      - name: Kumpulkan hasil
+        run: |
+          mkdir -p dist
+          cp runtime/host/out/arm64/ua_host dist/ua_host64
+          file dist/ua_host64 || true
+          sha256sum dist/ua_host64
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ua_host64
+          path: dist/ua_host64
+          if-no-files-found: error
