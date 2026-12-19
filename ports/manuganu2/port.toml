@@ -1,0 +1,36 @@
+# Taruh di: ports/manuganu2/port.toml  (di fork lu)
+# Draft. Nilai [game] dan [player] diambil dari APK (Unity 6000.3.26f1, IL2CPP, arm64-v8a).
+# Yang bertanda GANTI/CEK belum gua verifikasi.
+
+[port]
+name = "manuganu2"
+title = "Manuganu 2"
+route = "apk"
+porter = "Kepin"                      # GANTI
+desc = "Platformer by Alper Manuganu, run from your own Android build with Unity's own arm64 player."
+inst = "Put the game's full Android APK (com.Alper.Manuganu2) into ports/manuganu2/gamedata/ and start the port. The first launch runs a short setup."
+genres = ["platformer"]
+availability = "free"                         # CEK: free di Play Store?
+store = [
+  { name = "Google Play", gameurl = "https://play.google.com/store/apps/details?id=com.Alper.Manuganu2", developerurl = "https://play.google.com/store/apps/details?id=com.Alper.Manuganu2" },
+]                                             # CEK: link developer
+
+[game]
+build = "android"
+package = "com.Alper.Manuganu2"
+unity_versions = ["6000.3.26f1"]
+what = "the full Manuganu 2 APK (com.Alper.Manuganu2)"
+size_mb = 150                                 # APK 41.7 MB + data.unity3d 104.5 MB, kira-kira
+developer = "Alper"                           # CEK: nama developer persisnya
+
+[player]
+backend = "il2cpp"
+abi = "arm64-v8a"
+abis = ["arm64-v8a"]
+il2cpp = false
+
+# Kontrol: PLACEHOLDER. Posisi jari (pecahan layar 0..1) harus disesuaikan sama
+# layout tombol touch di game (kirim screenshot gameplay). UA_TOUCHMAP datang dari ua-patch.diff.
+#   dpad@x/y/r  = d-pad jadi stick virtual di titik itu, a/b/x/y@x/y = tombol jadi satu jari
+[runtime]
+UA_TOUCHMAP = "dpad@0.15/0.75/0.12,a@0.85/0.80,b@0.72/0.86"
