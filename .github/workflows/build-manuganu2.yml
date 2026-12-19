@@ -1,0 +1,78 @@
+name: build-manuganu2-port
+
+# Taruh file ini di: .github/workflows/build-manuganu2.yml  (di fork lu)
+# Jalankan dari tab Actions -> "build-manuganu2-port" -> Run workflow.
+#
+# Yang dibuat: zip port (launcher + ua_host64 + pmu). TIDAK ada file game di sini.
+# Pemain nanti naruh APK penuh sendiri di ports/manuganu2/gamedata/ di handheld.
+#
+# Butuh runner arm64 native (ubuntu-24.04-arm): gratis di repo PUBLIC.
+# Repo private di akun free tidak dapat runner arm64.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive   # runtime/thirdparty/libhybris
+
+      - name: Terapkan ua-patch.diff (shim AdMob, UA_TOUCHMAP, dll)
+        run: |
+          test -f ua-patch.diff
+          if patch -p1 -R --dry-run -s < ua-patch.diff >/dev/null 2>&1; then
+            echo "patch sudah ada di source, dilewati"
+          else
+            patch -p1 < ua-patch.diff
+          fi
+          git status --short
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: PortMaster 7-Zip (dibutuhkan image ua-rust)
+        run: |
+          curl -fsSL -o /tmp/PortMaster.zip \
+            https://github.com/PortsMaster/PortMaster-GUI/releases/latest/download/PortMaster.zip
+          unzip -j /tmp/PortMaster.zip 'PortMaster/7zzs.aarch64' -d setup-rs/docker
+          chmod +x setup-rs/docker/7zzs.aarch64
+
+      - name: Docker images (urutan penting)
+        run: |
+          docker build --platform linux/arm64 -t ua-port-rehearse tools/port/rehearse
+          docker build --platform linux/arm64 -t ua-rust -f setup-rs/docker/Dockerfile setup-rs/docker
+          docker build --platform linux/arm64 -t ua-rust -f setup-rs/docker/Dockerfile.gcc10 setup-rs/docker
+
+      - name: Build runtime (ua_host64)
+        run: runtime/build.sh
+
+      - name: Sanity check pmu
+        run: |
+          setup-rs/tools/pmu.sh port routes
+
+      - name: port new (dari port.toml, tanpa APK)
+        run: |
+          setup-rs/tools/pmu.sh port new manuganu2 \
+            --config "$PWD/ports/manuganu2/port.toml" \
+            --route apk \
+            --out "$PWD/ports/manuganu2/build"
+
+      - name: port package
+        run: |
+          setup-rs/tools/pmu.sh port package "$PWD/ports/manuganu2/build" \
+            --out "$PWD/ports/manuganu2/out"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: manuganu2-port
+          path: |
+            ports/manuganu2/out/
+            ports/manuganu2/build/port.toml
+            ports/manuganu2/build/port.build.json
+          if-no-files-found: warn
