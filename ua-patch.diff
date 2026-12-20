@@ -490,3 +490,51 @@
      if (!P.events) return;
      stick[slot][0] = stick[slot][1] = hat[slot][0] = hat[slot][1] = scroll_y[slot] = 0;
      if (!P.on) return;
+--- a/runtime/jni/up_unity6.c
++++ b/runtime/jni/up_unity6.c
+@@ -154,6 +154,20 @@
+     DSM("com/unity3d/player/FirebaseIdentifiersHelper", "requestFirebaseIdentifiers", "(Landroid/content/Context;)V", u6_void);
+     DSM("com/unity3d/player/UnityGameState", "setGameState", "(Landroid/content/Context;ZI)V", u6_void);
+     DSM("com/unity3d/player/UnityGameState", "setGameState", "(Landroid/content/Context;ZIII)V", u6_void);
++    /* 6000.4: FMOD's output start asks Java about a Bluetooth headset (HFPStatus: requestHFPStat,
++       getHFPStat, clearHFPStat). Nothing is paired on a handheld: "no headset", no-ops. */
++    const char *HF = "com/unity3d/player/HFPStatus";
++    fj_class_define(HF, NULL);
++    DM(HF, "<init>", "()V", u6_void);
++    DM(HF, "requestHFPStat", "()V", u6_void);
++    DM(HF, "clearHFPStat", "()V", u6_void);
++    DM(HF, "getHFPStat", "()Z", u6_false);
++    DM(U, "requestHFPStat", "()V", u6_void);
++    DM(U, "clearHFPStat", "()V", u6_void);
++    DM(U, "getHFPStat", "()Z", u6_false);
++    DM(AOS, "requestHFPStat", "()V", u6_void);
++    DM(AOS, "clearHFPStat", "()V", u6_void);
++    DM(AOS, "getHFPStat", "()Z", u6_false);
+     /* 6000.6: a debugging helper libunity creates at startup */
+     const char *PU = "com/unity3d/player/UnityPlayerUtilities";
+     fj_class_define(PU, NULL);
+--- a/runtime/jni/unityplayer.c
++++ b/runtime/jni/unityplayer.c
+@@ -743,6 +743,22 @@
+     a[2] = fj_l(fj_string(""));
+     up_native("initJni", "(Landroid/content/Context;ILjava/lang/String;)V", a);
+     fj_pop_frame();
++    /* 6000.4 (UA_HFP_INIT=1): what UnityPlayer's Java does when it creates its HFPStatus: call
++       initHFPStatusJni, so libunity keeps the class it later asks clearHFPStat of */
++    if (getenv("UA_HFP_INIT") && *getenv("UA_HFP_INIT") == '1') {
++        const char *hn = "initHFPStatusJni";
++        const char *hc[3] = { "com/unity3d/player/HFPStatus", UP_CLS, UP_CLS_AOS };
++        for (int i = 0; i < 3; i++) {
++            const char *sg = fj_native_sig(hc[i], hn);
++            if (!sg) continue;
++            fj_push_frame();
++            jobject self = i ? g_player : fj_new_by_name(hc[0], NULL, NULL);
++            up_call_native(hc[i], hn, sg, self, NULL);
++            fj_pop_frame();
++            up_log("%s.%s%s called (UA_HFP_INIT)", hc[i], hn, sg);
++            break;
++        }
++    }
+     up_legacy_start();             /* 5.6 - 2017.2: nativeFile (5.x), nativeInitWWW */
+     /* SurfaceView + window flags happen in up_android_create_objects; then: */
+     if (have_native("nativeInitWebRequest")) {   /* up to 2018.4 */
