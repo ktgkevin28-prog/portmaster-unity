@@ -35,6 +35,7 @@ jobs:
         run: |
           mkdir -p dist
           cp runtime/host/out/arm64/ua_host dist/ua_host64
+          cp runtime/host/out/arm64/ua_host.debug dist/ua_host64.debug
           file dist/ua_host64 || true
           sha256sum dist/ua_host64
           ls -la dist
@@ -42,5 +43,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ua_host64
-          path: dist/ua_host64
+          path: |
+            dist/ua_host64
+            dist/ua_host64.debug
           if-no-files-found: error
