@@ -6,8 +6,8 @@
      fj_static_string(B, "HARDWARE", UPC.hardware);
 +    fj_static_string(B, "SOC_MODEL", "H700");              /* API 31+: libunity reads it; unknown = null string = crash */
 +    fj_static_string(B, "SOC_MANUFACTURER", "Allwinner");
-+    fj_static_string(B, "SKU", "rg34xxsp");
-+    fj_static_string(B, "ODM_SKU", "rg34xxsp");
++    fj_static_string(B, "SKU", "rg35xxh");
++    fj_static_string(B, "ODM_SKU", "rg35xxh");
      fj_static_string(B, "FINGERPRINT", UPC.fingerprint);
      fj_static_string(B, "BOARD", UPC.device);
      fj_static_string(B, "TAGS", "release-keys");
