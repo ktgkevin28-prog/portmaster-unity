@@ -1,0 +1,65 @@
+name: Build Robbery Bob 2 port (arm64)
+
+# Jalankan manual: tab Actions -> "Build Robbery Bob 2 port (arm64)" -> Run workflow.
+# Butuh satu file di root repo: robberybob2-port-source.zip (source rb2host, tanpa file game).
+# Runner arm64 GitHub, build native di container Ubuntu 20.04 (glibc 2.31) supaya jalan di hampir semua firmware.
+# Hasil (Artifacts): robberybob2-port = robberybob2.zip siap extract ke ports/ (TANPA APK lu).
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Buka source
+        run: |
+          set -e
+          [ -f robberybob2-port-source.zip ] || { echo "::error::robberybob2-port-source.zip nggak ada di root repo"; exit 1; }
+          rm -rf work && mkdir work && unzip -q robberybob2-port-source.zip -d work
+          ls work
+
+      - name: Build rb2host + shim + gl4es (container arm64, Ubuntu 20.04)
+        run: |
+          docker run --rm --platform linux/arm64 -v "$PWD/work":/w -w /w arm64v8/ubuntu:20.04 bash -c '
+            set -e
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y --no-install-recommends build-essential cmake git ca-certificates pkg-config file \
+              libsdl2-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libdrm-dev
+            make clean && make CC=gcc all
+            # gl4es (MIT): GLES1 -> GLES2, dipakai game lewat shim libGLESv1_CM.so
+            git clone --depth 1 https://github.com/ptitSeb/gl4es /tmp/gl4es
+            mkdir /tmp/gl4es/build && cd /tmp/gl4es/build
+            cmake .. -DNOX11=ON -DGLX_STUBS=ON -DEGL_WRAPPER=ON -DGBM=ON -DDEFAULT_ES=2 -DCMAKE_BUILD_TYPE=RelWithDebInfo
+            make -j$(nproc)
+            mkdir -p /w/out/gl4es.aarch64 && cp /tmp/gl4es/lib/libGL.so.1 /w/out/gl4es.aarch64/
+            [ -f /tmp/gl4es/lib/libEGL.so.1 ] && cp /tmp/gl4es/lib/libEGL.so.1 /w/out/gl4es.aarch64/ || true
+            cp /tmp/gl4es/LICENSE /w/out/gl4es.LICENSE
+            file /w/out/rb2host /w/out/lib/*.so /w/out/gl4es.aarch64/*
+          '
+
+      - name: Bungkus robberybob2.zip
+        run: |
+          set -e
+          cd work
+          stage=$(mktemp -d)
+          cp -r package/. "$stage/"
+          p="$stage/robberybob2"
+          cp out/rb2host "$p/rb2host"
+          cp -r out/lib "$p/lib"
+          cp -r out/gl4es.aarch64 "$p/gl4es.aarch64"
+          cp out/gl4es.LICENSE "$p/licenses/LICENSE.gl4es.txt"
+          chmod +x "$stage/RobberyBob2.sh" "$p/rb2host"
+          bad=$(find "$stage" \( -iname '*.apk' -o -iname '*.obb' -o -iname 'librobberybob.so' -o -iname 'base.apk' \) | head -5)
+          [ -z "$bad" ] || { echo "::error::file game ikut ke zip: $bad"; exit 1; }
+          mkdir -p ../dist && (cd "$stage" && zip -q -r "$GITHUB_WORKSPACE/dist/robberybob2.zip" .)
+          unzip -l ../dist/robberybob2.zip | tail -25
+          sha256sum ../dist/robberybob2.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: robberybob2-port
+          path: dist/robberybob2.zip
