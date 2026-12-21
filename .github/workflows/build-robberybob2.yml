@@ -40,7 +40,7 @@ jobs:
             cmake .. -DNOX11=ON -DGLX_STUBS=ON -DEGL_WRAPPER=ON -DGBM=ON -DDEFAULT_ES=2 -DCMAKE_BUILD_TYPE=RelWithDebInfo
             make -j$(nproc)
             mkdir -p /w/out/gl4es.aarch64 && cp /tmp/gl4es/lib/libGL.so.1 /w/out/gl4es.aarch64/
-            # libEGL.so.1 dari gl4es SENGAJA tidak ikut: bakal menimpa EGL Mali asli (Can't create EGL window surface)
+            # libEGL.so.1 dari gl4es SENGAJA tidak ikut: bakal menimpa EGL Mali asli (gejala: gagal bikin EGL window surface)
             cp /tmp/gl4es/LICENSE /w/out/gl4es.LICENSE
             file /w/out/rb2host /w/out/lib/*.so /w/out/gl4es.aarch64/*
           '
