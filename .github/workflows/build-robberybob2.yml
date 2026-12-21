@@ -27,9 +27,13 @@ jobs:
             set -e
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
-            apt-get install -y --no-install-recommends build-essential cmake git ca-certificates pkg-config file \
+            apt-get install -y --no-install-recommends build-essential git ca-certificates pkg-config file python3-pip python3-setuptools \
               libsdl2-dev libegl1-mesa-dev libgles2-mesa-dev libgbm-dev libdrm-dev
             make clean && make CC=gcc all
+            # gl4es butuh CMake >= 3.19; Ubuntu 20.04 cuma punya 3.16, jadi pakai yang dari pip
+            pip3 install cmake
+            hash -r
+            cmake --version | head -1
             # gl4es (MIT): GLES1 -> GLES2, dipakai game lewat shim libGLESv1_CM.so
             git clone --depth 1 https://github.com/ptitSeb/gl4es /tmp/gl4es
             mkdir /tmp/gl4es/build && cd /tmp/gl4es/build
