@@ -1,0 +1,54 @@
+diff --git a/runtime/jni/up_services.c b/runtime/jni/up_services.c
+index 5f15988..85f3c79 100644
+--- a/runtime/jni/up_services.c
++++ b/runtime/jni/up_services.c
+@@ -714,8 +714,49 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
+     return 1;
+ }
+ 
++/* ---- FGOL (Hungry Dragon / Hungry Shark): com.fgol.FGOLNative -------------------------------- */
++/* init() gave null before: SystemInfo's type initializer threw on GetMaxHeapMemory and the game stayed
++ * on its loading screen. Offline answers, no advertising or hardware identifiers. */
++#define FGOL "com/fgol/FGOLNative"
++H(fg_init)     { static jobject o; if (!o) o = fj_global(fj_new_by_name(FGOL, NULL, NULL)); return fj_l(o); }
++H(fg_long)     { jvalue v; v.j = (jlong)(intptr_t)ud * 1024 * 1024; return v; }   /* ud: MiB */
++H(fg_int)      { return fj_i((jint)(intptr_t)ud); }
++H(fg_str)      { return fj_l(fj_string((const char *)ud)); }
++
++static void fgol_register(void)
++{
++    CLS(FGOL, NULL);
++    SM(FGOL, "init", "(Landroid/app/Activity;)L" FGOL ";", fg_init);
++    SM(FGOL, "init", "(Lcom.unity3d.player.UnityPlayerActivity;)Ljava/lang/Object;", fg_init);
++    MU(FGOL, "GetMaxHeapMemory", "()J", fg_long, 256);
++    MU(FGOL, "GetUsedHeapMemory", "()J", fg_long, 64);
++    MU(FGOL, "GetMaxDeviceMemory", "()J", fg_long, 973);
++    MU(FGOL, "GetAvailableDeviceMemory", "()J", fg_long, 400);
++    MU(FGOL, "GetDeviceMemoryThreshold", "()J", fg_long, 100);
++    MU(FGOL, "GetAvailableDiskSpace", "()J", fg_long, 1024);
++    MU(FGOL, "GetMemoryUsage", "()I", fg_int, 0);
++    MU(FGOL, "GetMaxMemoryUsage", "()I", fg_int, 0);
++    MU(FGOL, "GetTotalMemoryPSS", "()I", fg_int, 0);
++    MU(FGOL, "getNumGamepads", "()I", fg_int, 0);
++    M(FGOL, "IsLimitAdTrackingEnabled", "()Z", h_true);
++    M(FGOL, "GetPushDisabledByOSStatus", "()Z", h_true);
++    MU(FGOL, "GetAdvertisingIdentifier", "()Ljava/lang/String;", fg_str, "");
++    MU(FGOL, "GetAndroidID", "()Ljava/lang/String;", fg_str, "handheld");
++    MU(FGOL, "GetUniqueDeviceIdentifier", "()Ljava/lang/String;", fg_str, "handheld");
++    MU(FGOL, "GetMACAddress", "()Ljava/lang/String;", fg_str, "");
++    MU(FGOL, "GetBundleVersion", "()Ljava/lang/String;", fg_str, "5.7");
++    MU(FGOL, "getAppVersion", "(Ljava/lang/String;)Ljava/lang/String;", fg_str, "5.7");
++    MU(FGOL, "getUserLocation", "()Ljava/lang/String;", fg_str, "");
++    SM(FGOL, "HasPermission", "(Ljava/lang/String;)Z", h_false);
++    SM(FGOL, "IsAndroidTVDevice", "()Z", h_false);
++    fj_method_define(FGOL, "GetGameLanguageISO", "()Ljava/lang/String;", 1, fg_str, (void *)"en");
++    fj_method_define(FGOL, "GetUserCountryISO", "()Ljava/lang/String;", 1, fg_str, (void *)"US");
++    fj_method_define(FGOL, "GetConnectionType", "()Ljava/lang/String;", 1, fg_str, (void *)"");
++}
++
+ void up_services_register(void)
+ {
++    fgol_register();
+     /* Play Billing */
+     CLS(BR, NULL);
+     M(BR, "getResponseCode", "()I", br_code);
