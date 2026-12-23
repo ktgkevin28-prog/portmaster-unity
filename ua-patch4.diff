@@ -1,0 +1,35 @@
+diff --git a/runtime/jni/up_services.c b/runtime/jni/up_services.c
+index 85f3c79..116cec8 100644
+--- a/runtime/jni/up_services.c
++++ b/runtime/jni/up_services.c
+@@ -754,9 +754,30 @@ static void fgol_register(void)
+     fj_method_define(FGOL, "GetConnectionType", "()Ljava/lang/String;", 1, fg_str, (void *)"");
+ }
+ 
++/* ---- ironSource / LevelPlay: no ads on a handheld ------------------------------------------- */
++/* getInstance() gave null, and IronSourceConfig.setClientSideCallbacks threw while the game was loading.
++ * A bridge object whose calls do nothing: isRewardedVideoAvailable / isInterstitialReady answer false. */
++#define IS_BRIDGE "com/ironsource/unity/androidbridge/AndroidBridge"
++H(is_instance) { static jobject o; if (!o) o = fj_global(fj_new_by_name(IS_BRIDGE, NULL, NULL)); return fj_l(o); }
++static int is_any(JNIEnv *env, jobject self, const char *name, const char *sig, const jvalue *args, jvalue *ret)
++{
++    (void)env; (void)self; (void)name; (void)sig; (void)args;
++    *ret = fj_v();
++    return 1;
++}
++
++static void ironsource_register(void)
++{
++    CLS(IS_BRIDGE, NULL);
++    SM(IS_BRIDGE, "getInstance", "()Ljava/lang/Object;", is_instance);
++    SM(IS_BRIDGE, "getInstance", "()L" IS_BRIDGE ";", is_instance);
++    fj_class_catchall(IS_BRIDGE, is_any);
++}
++
+ void up_services_register(void)
+ {
+     fgol_register();
++    ironsource_register();
+     /* Play Billing */
+     CLS(BR, NULL);
+     M(BR, "getResponseCode", "()I", br_code);
