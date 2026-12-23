@@ -1,0 +1,19 @@
+diff --git a/runtime/host/pointer.c b/runtime/host/pointer.c
+index d53a28b..4fd2ba1 100644
+--- a/runtime/host/pointer.c
++++ b/runtime/host/pointer.c
+@@ -375,6 +375,14 @@ static void tm_axes(float *v)
+         double sx = v[a], sy = v[a + 1], m = sqrt(sx * sx + sy * sy);
+         v[a] = v[a + 1] = 0;
+         if (m > 1) { sx /= m; sy /= m; m = 1; }
++        // UA_STICK_HOLD=1: a centred stick keeps the finger down, so the character keeps going the way it was
++        // steered; only a firm push turns it (the spring back to centre is ignored). Pointer mode lifts it.
++        const char *hold = getenv("UA_STICK_HOLD");
++        if (hold && *hold == '1')
++        {
++            if (m < 0.6) continue;
++            sx /= m; sy /= m; m = 1;
++        }
+         float px_ = (float)(tm[i].x + sx * tm[i].r), py_ = (float)(tm[i].y + sy * tm[i].r);
+         if (!tm[i].down)
+         {
