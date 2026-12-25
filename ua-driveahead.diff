@@ -1,8 +1,8 @@
 diff --git a/runtime/jni/up_services.c b/runtime/jni/up_services.c
-index 5f15988..a784ae3 100644
+index 5f15988..8bc92ca 100644
 --- a/runtime/jni/up_services.c
 +++ b/runtime/jni/up_services.c
-@@ -714,8 +714,93 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
+@@ -714,8 +714,113 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
      return 1;
  }
  
@@ -50,8 +50,28 @@ index 5f15988..a784ae3 100644
 +#define GAA "com/google/android/gms/common/GoogleApiAvailability"
 +H(da_gaa)    { return fj_l(fj_new_by_name(GAA, NULL, NULL)); }
 +H(da_gaa_ok) { return fj_i(0); }   /* ConnectionResult.SUCCESS */
++#define FM "com/google/firebase/messaging/FirebaseMessaging"
++static jobject g_fb_msg;
++H(da_fm) { if (!g_fb_msg) g_fb_msg = fj_global(fj_new_by_name(FM, NULL, NULL)); return fj_l(g_fb_msg); }
++static void da_messaging(void)
++{
++    CLS(FM, NULL); CLS("com/google/firebase/messaging/cpp/RegistrationIntentService", NULL);
++    SM(FM, "getInstance", "()L" FM ";", da_fm);
++    M(FM, "isAutoInitEnabled", "()Z", h_false);
++    M(FM, "setAutoInitEnabled", "(Z)V", h_void);
++    M(FM, "deliveryMetricsExportToBigQueryEnabled", "()Z", h_false);
++    M(FM, "setDeliveryMetricsExportToBigQuery", "(Z)V", h_void);
++    /* no push service: every Task is a failed one */
++    MU(FM, "subscribeToTopic", "(Ljava/lang/String;)L" GTASK ";", rv_flow, GTASK);
++    MU(FM, "unsubscribeFromTopic", "(Ljava/lang/String;)L" GTASK ";", rv_flow, GTASK);
++    MU(FM, "getToken", "()L" GTASK ";", rv_flow, GTASK);
++    MU(FM, "deleteToken", "()L" GTASK ";", rv_flow, GTASK);
++    M("com/google/firebase/messaging/cpp/RegistrationIntentService", "<init>", "()V", h_void);
++}
++
 +static void da_firebase(void)
 +{
++    da_messaging();
 +    CLS(GAA, NULL);
 +    SM(GAA, "getInstance", "()L" GAA ";", da_gaa);
 +    M(GAA, "isGooglePlayServicesAvailable", "(Landroid/content/Context;)I", da_gaa_ok);
