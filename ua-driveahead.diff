@@ -1,8 +1,8 @@
 diff --git a/runtime/jni/up_services.c b/runtime/jni/up_services.c
-index 5f15988..f93685e 100644
+index 5f15988..a784ae3 100644
 --- a/runtime/jni/up_services.c
 +++ b/runtime/jni/up_services.c
-@@ -714,8 +714,86 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
+@@ -714,8 +714,93 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
      return 1;
  }
  
@@ -46,8 +46,15 @@ index 5f15988..f93685e 100644
 +H(da_fb_builder) { return fj_l(self); }
 +H(da_fb_init)    { if (!g_fb_app) g_fb_app = fj_global(fj_new_by_name(FA, NULL, NULL)); return fj_l(g_fb_app); }
 +H(da_fb_get)     { return fj_l(g_fb_app); }
++/* Firebase Messaging only starts when the Play services availability check succeeds (push messages never arrive) */
++#define GAA "com/google/android/gms/common/GoogleApiAvailability"
++H(da_gaa)    { return fj_l(fj_new_by_name(GAA, NULL, NULL)); }
++H(da_gaa_ok) { return fj_i(0); }   /* ConnectionResult.SUCCESS */
 +static void da_firebase(void)
 +{
++    CLS(GAA, NULL);
++    SM(GAA, "getInstance", "()L" GAA ";", da_gaa);
++    M(GAA, "isGooglePlayServicesAvailable", "(Landroid/content/Context;)I", da_gaa_ok);
 +    CLS(FA, NULL); CLS(FO, NULL); CLS(FO "$Builder", NULL);
 +    SM(FA, "initializeApp", "(Landroid/content/Context;L" FO ";Ljava/lang/String;)L" FA ";", da_fb_init);
 +    SM(FA, "initializeApp", "(Landroid/content/Context;L" FO ";)L" FA ";", da_fb_init);
