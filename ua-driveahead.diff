@@ -1,8 +1,8 @@
 diff --git a/runtime/jni/up_services.c b/runtime/jni/up_services.c
-index 5f15988..f55a57e 100644
+index 5f15988..f93685e 100644
 --- a/runtime/jni/up_services.c
 +++ b/runtime/jni/up_services.c
-@@ -714,8 +714,43 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
+@@ -714,8 +714,86 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
      return 1;
  }
  
@@ -30,8 +30,51 @@ index 5f15988..f55a57e 100644
 +    return 1;
 +}
 +
++/* Firebase's Java app object: the options are the game's own, read from its APK's resources (FB_* in port.env) */
++#define FA "com/google/firebase/FirebaseApp"
++#define FO "com/google/firebase/FirebaseOptions"
++#define STR "()Ljava/lang/String;"
++static jobject g_fb_app;
++static jvalue da_env(const char *n) { const char *v = getenv(n); return fj_l(v && *v ? fj_string(v) : NULL); }
++H(da_fb_apikey)  { return da_env("FB_API_KEY"); }
++H(da_fb_appid)   { return da_env("FB_APP_ID"); }
++H(da_fb_sender)  { return da_env("FB_SENDER_ID"); }
++H(da_fb_bucket)  { return da_env("FB_BUCKET"); }
++H(da_fb_project) { return da_env("FB_PROJECT_ID"); }
++H(da_fb_name)    { return fj_l(fj_string("[DEFAULT]")); }
++H(da_fb_options) { return fj_l(fj_new_by_name(FO, NULL, NULL)); }
++H(da_fb_builder) { return fj_l(self); }
++H(da_fb_init)    { if (!g_fb_app) g_fb_app = fj_global(fj_new_by_name(FA, NULL, NULL)); return fj_l(g_fb_app); }
++H(da_fb_get)     { return fj_l(g_fb_app); }
++static void da_firebase(void)
++{
++    CLS(FA, NULL); CLS(FO, NULL); CLS(FO "$Builder", NULL);
++    SM(FA, "initializeApp", "(Landroid/content/Context;L" FO ";Ljava/lang/String;)L" FA ";", da_fb_init);
++    SM(FA, "initializeApp", "(Landroid/content/Context;L" FO ";)L" FA ";", da_fb_init);
++    SM(FA, "getInstance", "()L" FA ";", da_fb_get);
++    SM(FA, "getInstance", "(Ljava/lang/String;)L" FA ";", da_fb_get);
++    M(FA, "getName", STR, da_fb_name);
++    M(FA, "getOptions", "()L" FO ";", da_fb_options);
++    M(FA, "delete", "()V", h_void);
++    M(FA, "isDataCollectionDefaultEnabled", "()Z", h_false);
++    M(FA, "setDataCollectionDefaultEnabled", "(Z)V", h_void);
++    SM(FO, "fromResource", "(Landroid/content/Context;)L" FO ";", da_fb_options);
++    M(FO, "getApiKey", STR, da_fb_apikey);
++    M(FO, "getApplicationId", STR, da_fb_appid);
++    M(FO, "getDatabaseUrl", STR, h_null);
++    M(FO, "getGcmSenderId", STR, da_fb_sender);
++    M(FO, "getStorageBucket", STR, da_fb_bucket);
++    M(FO, "getProjectId", STR, da_fb_project);
++    M(FO "$Builder", "<init>", "()V", h_void);
++    static const char *set[] = { "setApiKey", "setDatabaseUrl", "setApplicationId", "setGcmSenderId", "setStorageBucket", "setProjectId" };
++    for (int i = 0; i < 6; i++)
++        M(FO "$Builder", set[i], "(Ljava/lang/String;)L" FO "$Builder;", da_fb_builder);
++    M(FO "$Builder", "build", "()L" FO ";", da_fb_options);
++}
++
  void up_services_register(void)
  {
++    da_firebase();
 +    CLS(REG, NULL);
 +    SM(REG, "getInstance", "()L" REG ";", da_registrar);
 +    M(REG, "registerVersion", "(Ljava/lang/String;Ljava/lang/String;)V", h_void);
