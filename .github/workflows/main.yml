@@ -1,21 +1,9 @@
-name: Build ua_host (arm64) + bungkus port
+name: Build patched ua_host (arm64)
 
-# Jalankan manual: tab Actions -> "Build ua_host (arm64) + bungkus port" -> Run workflow.
-# Runner arm64 GitHub (gratis untuk repo publik), build native tanpa emulasi.
-#
-# Hasil (tab Artifacts di run-nya):
-#   ua_host64        : binary hasil build (+ .debug)
-#   port-<nama>      : zip siap pakai, satu per file ports/<nama>.src.zip
-#
-# Isi ports/<nama>.src.zip = SEBUAH launcher .sh + SATU folder port, TANPA ua_host64 dan TANPA file game.
-# Workflow menaruh ua_host64 baru ke dalam folder itu lalu membungkusnya jadi <nama>.zip.
+# Dijalankan manual: tab Actions -> "Build patched ua_host (arm64)" -> Run workflow.
+# Pakai runner arm64 GitHub (gratis untuk repo publik), jadi build-nya native, tanpa emulasi.
 on:
   workflow_dispatch:
-    inputs:
-      package_ports:
-        description: "Bungkus ports/*.src.zip dengan ua_host64 baru"
-        type: boolean
-        default: true
 
 jobs:
   build:
@@ -26,17 +14,12 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Terapkan semua patch (ua-patch*.diff, berurutan)
+      - name: Terapkan patch (ua-patch.diff, lalu ua-net.diff)
         run: |
-          set -e
-          for p in $(ls ua-patch*.diff | sort); do
-            if patch -p1 -R --dry-run -s < "$p" >/dev/null 2>&1; then
-              echo "$p sudah ada di source, dilewati"
-            else
-              echo "menerapkan $p"
-              patch -p1 < "$p"
-            fi
-          done
+          test -f ua-patch.diff
+          test -f ua-net.diff
+          patch -p1 < ua-patch.diff
+          patch -p1 < ua-net.diff
           git status --short
 
       - name: Build runtime (docker, arm64)
@@ -48,54 +31,12 @@ jobs:
         run: |
           mkdir -p dist
           cp runtime/host/out/arm64/ua_host dist/ua_host64
-          cp runtime/host/out/arm64/ua_host.debug dist/ua_host64.debug
           file dist/ua_host64 || true
           sha256sum dist/ua_host64
           ls -la dist
 
-      - name: Bungkus port (ports/*.src.zip)
-        if: ${{ inputs.package_ports }}
-        run: |
-          set -e
-          shopt -s nullglob
-          mkdir -p dist/ports
-          found=0
-          for src in ports/*.src.zip; do
-            found=1
-            name=$(basename "$src" .src.zip)
-            stage=$(mktemp -d)
-            unzip -q "$src" -d "$stage"
-            sh_n=$(find "$stage" -maxdepth 1 -type f -name '*.sh' | wc -l)
-            dir_n=$(find "$stage" -mindepth 1 -maxdepth 1 -type d | wc -l)
-            if [ "$sh_n" != 1 ] || [ "$dir_n" != 1 ]; then
-              echo "::error::$src: di root harus ada tepat 1 launcher .sh dan 1 folder port (ada $sh_n .sh, $dir_n folder)"
-              exit 1
-            fi
-            bad=$(find "$stage" \( -iname '*.apk' -o -iname '*.xapk' -o -iname '*.aab' -o -iname '*.obb' -o -iname '*.unity3d' -o -iname 'libunity.so' -o -iname 'libil2cpp.so' \) | head -5)
-            if [ -n "$bad" ]; then
-              echo "::error::$src berisi file game, nggak boleh ikut di port: $bad"
-              exit 1
-            fi
-            inner=$(find "$stage" -mindepth 1 -maxdepth 1 -type d)
-            cp dist/ua_host64 "$inner/ua_host64"
-            chmod +x "$inner/ua_host64" "$stage"/*.sh
-            (cd "$stage" && zip -rq "$GITHUB_WORKSPACE/dist/ports/$name.zip" .)
-            echo "port $name: ua_host64 baru terpasang"
-            unzip -l "dist/ports/$name.zip" | grep -vE "licenses/" | tail -15
-          done
-          if [ "$found" = 0 ]; then echo "::warning::nggak ada ports/*.src.zip, cuma ua_host64 yang dibuat"; fi
-
       - uses: actions/upload-artifact@v4
         with:
           name: ua_host64
-          path: |
-            dist/ua_host64
-            dist/ua_host64.debug
+          path: dist/ua_host64
           if-no-files-found: error
-
-      - uses: actions/upload-artifact@v4
-        if: ${{ inputs.package_ports }}
-        with:
-          name: port-zips
-          path: dist/ports/*.zip
-          if-no-files-found: ignore
