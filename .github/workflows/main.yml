@@ -19,7 +19,7 @@ jobs:
         run: |
           cat > /tmp/ua-unity4.diff <<'DIFF_END'
           diff --git a/runtime/jni/unityplayer.c b/runtime/jni/unityplayer.c
-          index 62f6e6e..f80f523 100644
+          index 62f6e6e..8df70b3 100644
           --- a/runtime/jni/unityplayer.c
           +++ b/runtime/jni/unityplayer.c
           @@ -326,6 +326,10 @@ static void main_msg(void *arg)
@@ -59,7 +59,7 @@ jobs:
            
            /* UnityPlayer.f() */
            static void try_resume(void)
-          @@ -483,11 +491,81 @@ void up_focus(int has_focus)
+          @@ -483,11 +491,85 @@ void up_focus(int has_focus)
            
            struct gfx_ctx { sem_t sem; jobject surface; int wait; };
            
@@ -137,12 +137,16 @@ jobs:
           +        up_native("nativeSetDefaultDisplay", "(Landroid/view/Display;)V", &d);
           +        u4_egl_init();
           +        up_native("nativeRecreateGfxState", "()V", NULL);
+          +        /* onSurfaceChanged: before unityAndroidInit, nativeResize loads and lays out the splash;
+          +         * unityAndroidPrepareGameLoop crashes without it */
+          +        jvalue z[4] = { fj_i(640), fj_i(480), fj_i(640), fj_i(480) };
+          +        up_native("nativeResize", "(IIII)V", z);
           +    } else
           +        up_native("nativeRecreateGfxState", "(ILandroid/view/Surface;)V", a);
                if (c->wait) sem_post(&c->sem);
                else free(c);
            }
-          @@ -511,6 +589,7 @@ void up_set_surface(void *native_window)
+          @@ -511,6 +593,7 @@ void up_set_surface(void *native_window)
                if (!g_main_started) return;
                if (native_window) {
                    fj_set_data(g_surface, native_window, NULL);
@@ -150,7 +154,7 @@ jobs:
                    up_log("surface %p -> nativeRecreateGfxState(0, surface)", native_window);
                    surface_changed();
                } else {
-          @@ -1053,3 +1132,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
+          @@ -1053,3 +1136,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
                return g_tap(&r);
            }
            void up_finish(const char *why) { up_request_finish(why); }
