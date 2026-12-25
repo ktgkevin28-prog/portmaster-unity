@@ -1,42 +1,114 @@
-name: Build patched ua_host (arm64)
+name: Build ua_host 32-bit (Fight Back, Unity 4.2)
 
-# Dijalankan manual: tab Actions -> "Build patched ua_host (arm64)" -> Run workflow.
-# Pakai runner arm64 GitHub (gratis untuk repo publik), jadi build-nya native, tanpa emulasi.
+# Actions -> pilih workflow ini -> Run workflow. Hasil: artifact "ua_host-fightback".
 on:
   workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
+          repository: wild1walker/portmaster-unity
+          ref: last-armhf
           submodules: recursive
 
-      - name: Terapkan patch (ua-patch.diff, lalu ua-net.diff)
+      - name: Tambah jalur startup Unity 4.x
         run: |
-          test -f ua-patch.diff
-          test -f ua-net.diff
-          patch -p1 < ua-patch.diff
-          patch -p1 < ua-net.diff
-          git status --short
+          cat > /tmp/ua-unity4.diff <<'DIFF_END'
+          diff --git a/runtime/jni/unityplayer.c b/runtime/jni/unityplayer.c
+          index 62f6e6e..6149b25 100644
+          --- a/runtime/jni/unityplayer.c
+          +++ b/runtime/jni/unityplayer.c
+          @@ -326,6 +326,8 @@ static void main_msg(void *arg)
+           
+           static void post_msg(int m) { looper_post(&L_main, main_msg, (void *)(intptr_t)m, NULL, 0); }
+           
+          +static int g_u4_ready;
+          +static void u4_init(void);
+           static void *unity_main(void *arg)
+           {
+               (void)arg;
+          @@ -343,6 +345,7 @@ static void *unity_main(void *arg)
+                   /* idle handler */
+                   up_run_gl_jobs();
+                   if (S.m_resumed && S.m_surface && !up_is_finishing()) {   /* finishing: wait for PAUSE/QUIT below */
+          +            if (have_native("unityAndroidInit") && !g_u4_ready) u4_init();
+                       up_choreographer_tick();
+                       if (!up_is_finishing()) {
+                           jvalue r = up_native("nativeRender", "()Z", NULL);
+          @@ -384,7 +387,8 @@ void up_request_finish(const char *why)
+               else looper_post(&L_ui, ui_finish_job, NULL, NULL, 0);
+           }
+           
+          -static void job_native_resume(void *arg) { (void)arg; up_native("nativeResume", "()V", NULL); }
+          +static int g_u4_skip_resume(void);
+          +static void job_native_resume(void *arg) { (void)arg; if (!g_u4_skip_resume()) up_native("nativeResume", "()V", NULL); }
+           
+           /* UnityPlayer.f() */
+           static void try_resume(void)
+          @@ -483,11 +487,36 @@ void up_focus(int has_focus)
+           
+           struct gfx_ctx { sem_t sem; jobject surface; int wait; };
+           
+          +/* Unity 4.x: the Java GLSurfaceView renderer drives start-up (UnityPlayer.j()) */
+          +static void u4_init(void)
+          +{
+          +    char lib[1024];
+          +    snprintf(lib, sizeof lib, "%s/lib", getenv("UA_ROOT4") ? getenv("UA_ROOT4") : ".");
+          +    jvalue a[2] = { fj_l(fj_string("assets/bin/")), fj_l(fj_string(lib)) };
+          +    up_log("u4: unityAndroidInit(assets/bin/, %s)", lib);
+          +    jvalue r = up_native("unityAndroidInit", "(Ljava/lang/String;Ljava/lang/String;)Z", a);
+          +    up_log("u4: unityAndroidInit -> %d", r.z);
+          +    jvalue z[4] = { fj_i(640), fj_i(480), fj_i(640), fj_i(480) };
+          +    up_native("nativeResize", "(IIII)V", z);
+          +    up_log("u4: unityAndroidPrepareGameLoop");
+          +    up_native("unityAndroidPrepareGameLoop", "()V", NULL);
+          +    g_u4_ready = 1;
+          +    up_log("u4: nativeResume");
+          +    up_native("nativeResume", "()V", NULL);
+          +    jvalue f = fj_i(1); f.z = 1;
+          +    up_native("nativeFocusChanged", "(Z)V", &f);
+          +}
+          +
+           static void job_recreate_gfx(void *arg)
+           {
+               struct gfx_ctx *c = arg;
+               jvalue a[2] = { fj_i(0), fj_l(c->surface) };
+          -    up_native("nativeRecreateGfxState", "(ILandroid/view/Surface;)V", a);
+          +    if (have_native("unityAndroidInit")) {
+          +        jvalue d = fj_l(fj_new_by_name("android/view/Display", NULL, NULL));
+          +        up_native("nativeSetDefaultDisplay", "(Landroid/view/Display;)V", &d);
+          +        up_native("nativeRecreateGfxState", "()V", NULL);
+          +    } else
+          +        up_native("nativeRecreateGfxState", "(ILandroid/view/Surface;)V", a);
+               if (c->wait) sem_post(&c->sem);
+               else free(c);
+           }
+          @@ -1053,3 +1082,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
+               return g_tap(&r);
+           }
+           void up_finish(const char *why) { up_request_finish(why); }
+          +
+          +static int g_u4_skip_resume(void) { return have_native("unityAndroidInit") && !g_u4_ready; }
+          DIFF_END
+          git apply /tmp/ua-unity4.diff
+          git diff --stat
 
-      - name: Build runtime (docker, arm64)
-        run: |
-          docker version
-          sh runtime/build.sh
+      - name: Build runtime armhf (Docker)
+        run: ARCH=armhf sh runtime/build.sh
 
       - name: Kumpulkan hasil
         run: |
-          mkdir -p dist
-          cp runtime/host/out/arm64/ua_host dist/ua_host64
-          file dist/ua_host64 || true
-          sha256sum dist/ua_host64
-          ls -la dist
+          mkdir dist
+          cp runtime/host/out/ua_host dist/
+          file dist/ua_host
+          readelf -V dist/ua_host | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -1
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ua_host64
-          path: dist/ua_host64
+          name: ua_host-fightback
+          path: dist/ua_host
           if-no-files-found: error
