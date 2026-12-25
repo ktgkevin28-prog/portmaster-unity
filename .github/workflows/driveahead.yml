@@ -1,0 +1,21 @@
+name: Build ua_host64 (Drive Ahead)
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: me }
+      - uses: actions/checkout@v4
+        with: { repository: wild1walker/portmaster-unity, ref: 1d69e78b9147b2483b8fb4393085bebdd6568af8, path: src, submodules: recursive }
+      - name: Tambal dan build
+        working-directory: src
+        run: |
+          for p in ua-patch ua-patch2 ua-driveahead; do git apply ../me/$p.diff; done
+          ARCH=arm64 sh runtime/build.sh
+          mkdir ../dist
+          cp runtime/host/out/arm64/ua_host ../dist/ua_host64
+      - uses: actions/upload-artifact@v4
+        with: { name: ua_host64-driveahead, path: dist/ua_host64, if-no-files-found: error }

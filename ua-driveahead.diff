@@ -1,0 +1,48 @@
+diff --git a/runtime/jni/up_services.c b/runtime/jni/up_services.c
+index 5f15988..f55a57e 100644
+--- a/runtime/jni/up_services.c
++++ b/runtime/jni/up_services.c
+@@ -714,8 +714,43 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
+     return 1;
+ }
+ 
++/* ---- Drive Ahead: Firebase's registrar, Google's consent form and Block Store, on a phone without Google ---- */
++#define UMP "com/google/android/ump"
++#define REG "com/google/firebase/platforminfo/GlobalLibraryVersionRegistrar"
++#define MBS "io/metaplay/android/blockstore/MetaplayGmsBlockStore"
++H(da_registrar) { return fj_l(fj_new_by_name(REG, NULL, NULL)); }
++H(da_consent)   { return fj_l(fj_new_by_name(UMP "/ConsentInformation", NULL, NULL)); }
++H(da_one)       { return fj_i(1); }   /* consent status NOT_REQUIRED */
++static void da_block_cb(void *p)
++{
++    jobject l = p;
++    fj_push_frame();
++    fj_call(l, "OnFailure", "(Ljava/lang/String;)V", fj_string("Block Store is not on this device"));
++    fj_pop_frame();
++    fj_release(l);
++}
++static int da_block_any(JNIEnv *env, jobject self, const char *name, const char *sig, const jvalue *a, jvalue *r)
++{
++    if (strcmp(name, "ReadBlock") && strcmp(name, "WriteBlock") && strcmp(name, "DeleteBlock")) return 0;
++    jobject l = last_obj_arg(sig, a);
++    up_log("Block Store: %s reports a failure", name);
++    if (l) looper_post(&L_ui, da_block_cb, fj_global(l), NULL, 0);
++    return 1;
++}
++
+ void up_services_register(void)
+ {
++    CLS(REG, NULL);
++    SM(REG, "getInstance", "()L" REG ";", da_registrar);
++    M(REG, "registerVersion", "(Ljava/lang/String;Ljava/lang/String;)V", h_void);
++    CLS(UMP "/UserMessagingPlatform", NULL);
++    CLS(UMP "/ConsentInformation", NULL);
++    SM(UMP "/UserMessagingPlatform", "getConsentInformation", "(Landroid/content/Context;)L" UMP "/ConsentInformation;", da_consent);
++    SM(UMP "/UserMessagingPlatform", "getConsentInformation", "(Lcom/unity3d/player/UnityPlayerActivity;)Ljava/lang/Object;", da_consent);
++    M(UMP "/ConsentInformation", "canRequestAds", "()Z", h_true);
++    M(UMP "/ConsentInformation", "getConsentStatus", "()I", da_one);
++    CLS(MBS, NULL);
++    fj_class_catchall(MBS, da_block_any);
+     /* Play Billing */
+     CLS(BR, NULL);
+     M(BR, "getResponseCode", "()I", br_code);
