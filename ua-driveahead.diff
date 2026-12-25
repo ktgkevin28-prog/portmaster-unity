@@ -1,8 +1,8 @@
 diff --git a/runtime/jni/up_services.c b/runtime/jni/up_services.c
-index 5f15988..8bc92ca 100644
+index 5f15988..5eeae11 100644
 --- a/runtime/jni/up_services.c
 +++ b/runtime/jni/up_services.c
-@@ -714,8 +714,113 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
+@@ -714,8 +714,133 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
      return 1;
  }
  
@@ -69,8 +69,28 @@ index 5f15988..8bc92ca 100644
 +    M("com/google/firebase/messaging/cpp/RegistrationIntentService", "<init>", "()V", h_void);
 +}
 +
++#define AN "com/google/firebase/analytics/FirebaseAnalytics"
++static jobject g_fb_an;
++H(da_an) { if (!g_fb_an) g_fb_an = fj_global(fj_new_by_name(AN, NULL, NULL)); return fj_l(g_fb_an); }
++static void da_analytics(void)
++{
++    CLS(AN, NULL);
++    SM(AN, "getInstance", "(Landroid/content/Context;)L" AN ";", da_an);
++    M(AN, "setAnalyticsCollectionEnabled", "(Z)V", h_void);
++    M(AN, "setConsent", "(Ljava/util/Map;)V", h_void);
++    M(AN, "logEvent", "(Ljava/lang/String;Landroid/os/Bundle;)V", h_void);
++    M(AN, "setUserProperty", "(Ljava/lang/String;Ljava/lang/String;)V", h_void);
++    M(AN, "setUserId", "(Ljava/lang/String;)V", h_void);
++    M(AN, "setSessionTimeoutDuration", "(J)V", h_void);
++    M(AN, "resetAnalyticsData", "()V", h_void);
++    M(AN, "setDefaultEventParameters", "(Landroid/os/Bundle;)V", h_void);
++    MU(AN, "getAppInstanceId", "()L" GTASK ";", rv_flow, GTASK);
++    MU(AN, "getSessionId", "()L" GTASK ";", rv_flow, GTASK);
++}
++
 +static void da_firebase(void)
 +{
++    da_analytics();
 +    da_messaging();
 +    CLS(GAA, NULL);
 +    SM(GAA, "getInstance", "()L" GAA ";", da_gaa);
