@@ -1,8 +1,41 @@
+diff --git a/runtime/jni/up_android.c b/runtime/jni/up_android.c
+index 19f400c..80a7d63 100644
+--- a/runtime/jni/up_android.c
++++ b/runtime/jni/up_android.c
+@@ -802,6 +802,18 @@ H(asset_open)
+     fj_throw(env, "java/io/FileNotFoundException", name);
+     return fj_l(NULL);
+ }
++/* MetaplayAssetFilesystem.TryReadAsset: the whole APK asset as byte[], null if missing */
++H(da_read_asset)
++{
++    char *buf = NULL; size_t n = 0;
++    const char *name = jstr(a[0]);
++    if (!UPC.apk_path || apk_read_asset(UPC.apk_path, name, &buf, &n) != 0) return fj_l(NULL);
++    jarray arr = fj_array_new("B", (jsize)n);
++    memcpy(fj_array_data(arr), buf, n);
++    free(buf);
++    up_log("Metaplay asset %s: %zu bytes", name, n);
++    return fj_l(arr);
++}
+ H(scanner_init) { fj_set_obj(self, "in", "Ljava/io/InputStream;", a[0].l); return fj_v(); }
+ H(scanner_next)
+ {
+@@ -1467,6 +1479,9 @@ void up_android_register(void)
+     CLS("android/util/DisplayMetrics", NULL);
+     CLS("android/content/res/Resources", NULL);
+     CLS("android/content/res/Configuration", NULL);
++    CLS("io/metaplay/android/assetfs/MetaplayAssetFilesystem", NULL);
++    SM("io/metaplay/android/assetfs/MetaplayAssetFilesystem", "TryReadAsset", "(Ljava/lang/String;)Ljava/lang/Object;", da_read_asset);
++    SM("io/metaplay/android/assetfs/MetaplayAssetFilesystem", "TryReadAsset", "(Ljava/lang/String;)[B", da_read_asset);
+     CLS("android/content/res/AssetManager", NULL);
+     CLS("android/content/pm/PackageItemInfo", NULL);
+     CLS("android/content/pm/ApplicationInfo", "android/content/pm/PackageItemInfo");
 diff --git a/runtime/jni/up_services.c b/runtime/jni/up_services.c
-index 5f15988..5eeae11 100644
+index 5f15988..54c76e4 100644
 --- a/runtime/jni/up_services.c
 +++ b/runtime/jni/up_services.c
-@@ -714,8 +714,133 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
+@@ -714,8 +714,160 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
      return 1;
  }
  
@@ -13,20 +46,47 @@ index 5f15988..5eeae11 100644
 +H(da_registrar) { return fj_l(fj_new_by_name(REG, NULL, NULL)); }
 +H(da_consent)   { return fj_l(fj_new_by_name(UMP "/ConsentInformation", NULL, NULL)); }
 +H(da_one)       { return fj_i(1); }   /* consent status NOT_REQUIRED */
++/* Block Store kept as a file beside the port (cwd), so the player's own Metaplay login survives a restart */
++typedef struct { jobject cb; jarray data; } da_block;
 +static void da_block_cb(void *p)
 +{
-+    jobject l = p;
++    da_block *b = p;
 +    fj_push_frame();
-+    fj_call(l, "OnFailure", "(Ljava/lang/String;)V", fj_string("Block Store is not on this device"));
++    fj_call(b->cb, "OnSuccess", "([B)V", b->data);
 +    fj_pop_frame();
-+    fj_release(l);
++    fj_release(b->cb);
++    if (b->data) fj_release(b->data);
++    free(b);
 +}
 +static int da_block_any(JNIEnv *env, jobject self, const char *name, const char *sig, const jvalue *a, jvalue *r)
 +{
 +    if (strcmp(name, "ReadBlock") && strcmp(name, "WriteBlock") && strcmp(name, "DeleteBlock")) return 0;
 +    jobject l = last_obj_arg(sig, a);
-+    up_log("Block Store: %s reports a failure", name);
-+    if (l) looper_post(&L_ui, da_block_cb, fj_global(l), NULL, 0);
++    const char *key = fj_cstr(a[0].l);
++    char path[256];
++    snprintf(path, sizeof path, "blockstore_%s.bin", key && !strchr(key, '/') ? key : "default");
++    jarray out = NULL;
++    if (name[0] == 'R') {
++        FILE *f = fopen(path, "rb");
++        if (f) {
++            char buf[65536];
++            size_t n = fread(buf, 1, sizeof buf, f);
++            fclose(f);
++            if (n) { out = fj_array_new("B", (jsize)n); memcpy(fj_array_data(out), buf, n); }
++        }
++    } else if (name[0] == 'W' && a[1].l) {
++        FILE *f = fopen(path, "wb");
++        if (f) { fwrite(fj_array_data(a[1].l), 1, fj_array_len(a[1].l), f); fclose(f); }
++    } else if (name[0] == 'D') {
++        remove(path);
++    }
++    up_log("Block Store: %s %s", name, path);
++    if (l) {
++        da_block *b = malloc(sizeof *b);
++        b->cb = fj_global(l);
++        b->data = out ? fj_global(out) : NULL;
++        looper_post(&L_ui, da_block_cb, b, NULL, 0);
++    }
 +    return 1;
 +}
 +
