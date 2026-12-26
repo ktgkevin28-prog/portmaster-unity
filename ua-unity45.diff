@@ -1,5 +1,5 @@
 diff --git a/runtime/jni/unityplayer.c b/runtime/jni/unityplayer.c
-index ecd68c1..e9abb10 100644
+index ecd68c1..d98e4c92e 100644
 --- a/runtime/jni/unityplayer.c
 +++ b/runtime/jni/unityplayer.c
 @@ -400,7 +400,27 @@ void up_request_finish(const char *why)
@@ -38,13 +38,13 @@ index ecd68c1..e9abb10 100644
 +/* Unity 4.5: Java's surfaceChanged / triggerResizeCall() pass the surface size to nativeResize(w,h,w,h).
 + * Without it the player keeps a tiny default screen in a corner. Other players are left alone. */
 +struct ANativeWindow;
-+extern struct ANativeWindow *android_window_get(void);
-+extern int ANativeWindow_getWidth(struct ANativeWindow *);
-+extern int ANativeWindow_getHeight(struct ANativeWindow *);
++extern struct ANativeWindow *android_window_get(void) __attribute__((weak));  /* weak: unit tests link without it */
++extern int ANativeWindow_getWidth(struct ANativeWindow *) __attribute__((weak));
++extern int ANativeWindow_getHeight(struct ANativeWindow *) __attribute__((weak));
 +void up_u45_resize(void)
 +{
 +    const char *reg = fj_native_sig(UP_CLS, "nativeRecreateGfxState");
-+    if (have_native("unityAndroidInit") || !reg || strcmp(reg, "(Landroid/view/Surface;)V")) return;
++    if (!android_window_get || have_native("unityAndroidInit") || !reg || strcmp(reg, "(Landroid/view/Surface;)V")) return;
 +    int w = ANativeWindow_getWidth(android_window_get()), h = ANativeWindow_getHeight(android_window_get());
 +    jvalue v[4] = { fj_i(w), fj_i(h), fj_i(w), fj_i(h) };
 +    up_log("u45: nativeResize %dx%d", w, h);
@@ -73,16 +73,16 @@ index ecd68c1..e9abb10 100644
      else free(c);
  }
 diff --git a/runtime/jni/up_android.c b/runtime/jni/up_android.c
-index a294b9a..be4b8fc 100644
+index a294b9a..560afaa 100644
 --- a/runtime/jni/up_android.c
 +++ b/runtime/jni/up_android.c
 @@ -1495,6 +1495,15 @@ static void constants(void)
      fj_static_int(LP, "FLAG_FULLSCREEN", 0x400);
  }
  
-+extern void up_u45_resize(void);
-+static void job_u45_resize(void *arg) { (void)arg; up_u45_resize(); }
-+H(h_u45_resize)      { up_u45_resize(); return fj_v(); }
++extern void up_u45_resize(void) __attribute__((weak));
++static void job_u45_resize(void *arg) { (void)arg; if (up_u45_resize) up_u45_resize(); }
++H(h_u45_resize)      { if (up_u45_resize) up_u45_resize(); return fj_v(); }
 +H(h_u45_screen_size) { up_gl_post(job_u45_resize, NULL, NULL); return fj_v(); }
 +H(h_moga_get)        { static jobject c; if (!c) c = fj_global(fj_new_by_name("com/bda/controller/Controller", NULL, NULL)); return fj_l(c); }
 +H(h_moga_zero)       { return fj_i(0); }
