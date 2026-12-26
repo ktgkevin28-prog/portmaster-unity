@@ -172,8 +172,53 @@ jobs:
                return 1;
            }
            
+          diff --git a/runtime/host/ua_host.c b/runtime/host/ua_host.c
+          index 4356387..c729a6a 100644
+          --- a/runtime/host/ua_host.c
+          +++ b/runtime/host/ua_host.c
+          @@ -568,6 +568,32 @@ static void malloc_setup(void)
+           static void malloc_setup(void) {}
+           #endif
+           
+          +#include <SDL2/SDL.h>
+          +// FMOD through FMODAudioDevice (Unity 4.x, and later players without OpenSL): 16-bit stereo blocks,
+          +// queued on an SDL device; blocks while three are waiting, as AudioTrack.write does
+          +static void on_fmod_audio(void *user, const int16_t *pcm, int frames, int rate)
+          +{
+          +    static SDL_AudioDeviceID dev;
+          +    static int failed;
+          +    Uint32 bytes = (Uint32)frames * 4;
+          +    (void)user;
+          +    if (!dev && !failed)
+          +    {
+          +        SDL_AudioSpec want = { 0 }, have;
+          +        want.freq = rate; want.format = AUDIO_S16SYS; want.channels = 2; want.samples = (Uint16)frames;
+          +        if (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0) dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+          +        if (dev)
+          +        {
+          +            SDL_PauseAudioDevice(dev, 0);
+          +            fprintf(stderr, "[audio] FMOD output: SDL %s, %d Hz, %d frames\n", SDL_GetCurrentAudioDriver(), rate, frames);
+          +        }
+          +        else { failed = 1; fprintf(stderr, "[audio] FMOD output: no SDL audio device: %s\n", SDL_GetError()); }
+          +    }
+          +    if (!dev) { SDL_Delay((Uint32)(frames * 1000 / (rate > 0 ? rate : 48000))); return; }
+          +    for (int i = 0; i < 100 && SDL_GetQueuedAudioSize(dev) > 3 * bytes; i++) SDL_Delay(2);
+          +    SDL_QueueAudio(dev, pcm, bytes);
+          +}
+          +
+           int main(int argc, char **argv)
+           {
+               setvbuf(stdout, NULL, _IOLBF, 0);
+          @@ -806,6 +832,7 @@ int main(int argc, char **argv)
+               msaafix_set_size(cfg.width, cfg.height);
+               cfg.on_load_library = load_library;
+               cfg.on_quit = on_quit;
+          +    cfg.on_audio = on_fmod_audio;
+               input_init(cfg.width, cfg.height);
+               frames_init(root, cfg.width, cfg.height);
+               input_set_root(root);
           diff --git a/runtime/jni/unityplayer.c b/runtime/jni/unityplayer.c
-          index 62f6e6e..2ec8e50 100644
+          index 62f6e6e..ecd68c1 100644
           --- a/runtime/jni/unityplayer.c
           +++ b/runtime/jni/unityplayer.c
           @@ -27,6 +27,12 @@
@@ -228,7 +273,7 @@ jobs:
            
            /* UnityPlayer.f() */
            static void try_resume(void)
-          @@ -483,11 +499,191 @@ void up_focus(int has_focus)
+          @@ -483,11 +499,200 @@ void up_focus(int has_focus)
            
            struct gfx_ctx { sem_t sem; jobject surface; int wait; };
            
@@ -392,6 +437,15 @@ jobs:
           +    up_native("nativeResume", "()V", NULL);
           +    jvalue f = fj_i(1); f.z = 1;
           +    up_native("nativeFocusChanged", "(Z)V", &f);
+          +    /* UnityPlayer.resume(): new FMODAudioDevice().start(); 4.2's FMOD has no output until then */
+          +    JNIEnv *env = fj_env();
+          +    jclass fc = (*env)->FindClass(env, "org/fmod/FMODAudioDevice");
+          +    jmethodID start = fc ? (*env)->GetMethodID(env, fc, "start", "()V") : NULL;
+          +    if (start) {
+          +        jobject dev = fj_global(fj_new_by_name("org/fmod/FMODAudioDevice", NULL, NULL));
+          +        (*env)->CallVoidMethod(env, dev, start);
+          +    }
+          +    up_log("u4: FMODAudioDevice %s", start ? "started" : "not found");
           +}
           +
            static void job_recreate_gfx(void *arg)
@@ -421,7 +475,7 @@ jobs:
                if (c->wait) sem_post(&c->sem);
                else free(c);
            }
-          @@ -511,6 +707,7 @@ void up_set_surface(void *native_window)
+          @@ -511,6 +716,7 @@ void up_set_surface(void *native_window)
                if (!g_main_started) return;
                if (native_window) {
                    fj_set_data(g_surface, native_window, NULL);
@@ -429,7 +483,7 @@ jobs:
                    up_log("surface %p -> nativeRecreateGfxState(0, surface)", native_window);
                    surface_changed();
                } else {
-          @@ -988,9 +1185,39 @@ static int send_mouse(int device_id, int action, int buttons, float x, float y,
+          @@ -988,9 +1194,39 @@ static int send_mouse(int device_id, int action, int buttons, float x, float y,
                return r;
            }
            
@@ -469,7 +523,7 @@ jobs:
                up_motion_ev *m = motion_new(action, UP_SOURCE_TOUCHSCREEN, 1);
                m->n = n;
                for (int i = 0; i < n; i++) {
-          @@ -1053,3 +1280,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
+          @@ -1053,3 +1289,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
                return g_tap(&r);
            }
            void up_finish(const char *why) { up_request_finish(why); }
