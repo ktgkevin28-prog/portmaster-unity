@@ -19,7 +19,7 @@ jobs:
         run: |
           cat > /tmp/ua-unity4.diff <<'DIFF_END'
           diff --git a/runtime/jni/unityplayer.c b/runtime/jni/unityplayer.c
-          index 62f6e6e..8df70b3 100644
+          index 62f6e6e..b737b9a 100644
           --- a/runtime/jni/unityplayer.c
           +++ b/runtime/jni/unityplayer.c
           @@ -326,6 +326,10 @@ static void main_msg(void *arg)
@@ -59,7 +59,7 @@ jobs:
            
            /* UnityPlayer.f() */
            static void try_resume(void)
-          @@ -483,11 +491,85 @@ void up_focus(int has_focus)
+          @@ -483,11 +491,88 @@ void up_focus(int has_focus)
            
            struct gfx_ctx { sem_t sem; jobject surface; int wait; };
            
@@ -87,18 +87,21 @@ jobs:
           +    void *(*create_context)(void *, void *, void *, const int *) = u4_egl("eglCreateContext");
           +    unsigned (*make_current)(void *, void *, void *, void *) = u4_egl("eglMakeCurrent");
           +    int (*egl_error)(void) = u4_egl("eglGetError");
-          +    /* red 8, green 8, blue 8, depth 16, ES2, window */
-          +    static const int attribs[] = { 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3025, 16, 0x3040, 4, 0x3033, 4, 0x3038 };
-          +    static const int es2[] = { 0x3098, 2, 0x3038 };
+          +    /* UA_U4_GLES=1|2: the context's GLES version. 4.2 has its own 1.1, 2.0 and 3.0 renderers */
+          +    const char *env = getenv("UA_U4_GLES");
+          +    int ver = env && !strcmp(env, "2") ? 2 : 1;
+          +    /* red 8, green 8, blue 8, depth 16, renderable type, window */
+          +    const int attribs[] = { 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3025, 16, 0x3040, ver == 2 ? 4 : 1, 0x3033, 4, 0x3038 };
+          +    const int context[] = { 0x3098, ver, 0x3038 };
           +    void *cfg = NULL; int n = 0;
           +    g_u4_dpy = get_display(NULL);
           +    unsigned ok = initialize(g_u4_dpy, NULL, NULL) && choose(g_u4_dpy, attribs, &cfg, 1, &n) && n > 0;
           +    if (ok) {
           +        g_u4_surf = window_surface(g_u4_dpy, cfg, g_u4_window, NULL);
-          +        g_u4_ctx = create_context(g_u4_dpy, cfg, NULL, es2);
+          +        g_u4_ctx = create_context(g_u4_dpy, cfg, NULL, context);
           +        ok = g_u4_surf && g_u4_ctx && make_current(g_u4_dpy, g_u4_surf, g_u4_surf, g_u4_ctx);
           +    }
-          +    up_log("u4: EGL %s (display %p surface %p context %p error 0x%x)", ok ? "ready" : "FAILED",
+          +    up_log("u4: EGL GLES%d %s (display %p surface %p context %p error 0x%x)", ver, ok ? "ready" : "FAILED",
           +           g_u4_dpy, g_u4_surf, g_u4_ctx, egl_error());
           +}
           +static void u4_swap(void)
@@ -146,7 +149,7 @@ jobs:
                if (c->wait) sem_post(&c->sem);
                else free(c);
            }
-          @@ -511,6 +593,7 @@ void up_set_surface(void *native_window)
+          @@ -511,6 +596,7 @@ void up_set_surface(void *native_window)
                if (!g_main_started) return;
                if (native_window) {
                    fj_set_data(g_surface, native_window, NULL);
@@ -154,7 +157,7 @@ jobs:
                    up_log("surface %p -> nativeRecreateGfxState(0, surface)", native_window);
                    surface_changed();
                } else {
-          @@ -1053,3 +1136,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
+          @@ -1053,3 +1139,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
                return g_tap(&r);
            }
            void up_finish(const char *why) { up_request_finish(why); }
