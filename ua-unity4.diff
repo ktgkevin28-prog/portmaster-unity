@@ -262,10 +262,10 @@ index 62f6e6e..45767bc 100644
 +
 +static int g_u4_skip_resume(void) { return have_native("unityAndroidInit") && !g_u4_ready; }
 diff --git a/runtime/jni/up_android.c b/runtime/jni/up_android.c
-index 511219b..d450963 100644
+index 511219b..a294b9a 100644
 --- a/runtime/jni/up_android.c
 +++ b/runtime/jni/up_android.c
-@@ -362,6 +362,39 @@ H(ed_clear)
+@@ -362,6 +362,54 @@ H(ed_clear)
  }
  H(ed_commit)   { prefs *p = PREFS(self); pthread_mutex_lock(&p->mu); prefs_save(p); pthread_mutex_unlock(&p->mu); return fj_z(JNI_TRUE); }
  
@@ -298,6 +298,21 @@ index 511219b..d450963 100644
 +    pthread_mutex_unlock(&p->mu); jvalue r; r.j = 0; return r;
 +}
 +H(u4p_sync)      { U4P; prefs_save(p); pthread_mutex_unlock(&p->mu); jvalue r; r.j = 0; return r; }
++/* the rest of 4.2's UnityPlayer methods that native code calls (a null string crashes libunity) */
++static jvalue u4_ints(JNIEnv *env, const jint *v, int n)
++{
++    jintArray arr = (*env)->NewIntArray(env, n);
++    if (n) (*env)->SetIntArrayRegion(env, arr, 0, n, v);
++    return fj_l(arr);
++}
++H(u4_filesDir)    { return fj_l(fj_string(UPC.files_dir)); }
++H(u4_cacheDir)    { return fj_l(fj_string(UPC.cache_dir)); }
++H(u4_package)     { return fj_l(fj_string(UPC.package_name)); }
++H(u4_emptyString) { return fj_l(fj_string("")); }
++H(u4_displaySize) { jint v[2] = { 640, 480 }; return u4_ints(env, v, 2); }
++H(u4_noInts)      { return u4_ints(env, NULL, 0); }
++H(u4_dpi)         { return fj_f(240.0f); }
++H(u4_int)         { return fj_i((jint)(intptr_t)ud); }
 +H(u4_iso3lang)   { return fj_l(fj_string("eng")); }
 +H(u4_iso3ctry)   { return fj_l(fj_string("USA")); }
 +H(u4_deviceid)   { return fj_l(fj_string("0000000000000000")); }
@@ -305,13 +320,30 @@ index 511219b..d450963 100644
  /* ---- Context / Activity ------------------------------------------------------------------ */
  H(ctx_getFilesDir)       { return fj_l(up_make_file(UPC.files_dir)); }
  H(ctx_getCacheDir)       { return fj_l(up_make_file(UPC.cache_dir)); }
-@@ -1780,6 +1813,23 @@ void up_android_register(void)
+@@ -1780,6 +1828,40 @@ void up_android_register(void)
      /* misc framework */
      M("java/util/Locale", "getLanguage", "()Ljava/lang/String;", loc_lang);
      M("java/util/Locale", "getCountry", "()Ljava/lang/String;", loc_country);
 +    M("java/util/Locale", "getISO3Language", "()Ljava/lang/String;", u4_iso3lang);
 +    M("java/util/Locale", "getISO3Country", "()Ljava/lang/String;", u4_iso3ctry);
 +    M("com/unity3d/player/UnityPlayer", "getDeviceUniqueIdentifier", "()Ljava/lang/String;", u4_deviceid);
++    {
++        const char *UP = "com/unity3d/player/UnityPlayer";
++        M(UP, "getFilesDir", "()Ljava/lang/String;", u4_filesDir);
++        M(UP, "getCacheDir", "()Ljava/lang/String;", u4_cacheDir);
++        M(UP, "getPackageName", "()Ljava/lang/String;", u4_package);
++        M(UP, "getJoystickName", "(I)Ljava/lang/String;", u4_emptyString);
++        M(UP, "getDisplaySize", "()[I", u4_displaySize);
++        M(UP, "getConnectedJoysticks", "()[I", u4_noInts);
++        M(UP, "getJoystickAxes", "(I)[I", u4_noInts);
++        M(UP, "getScreenDPI", "()F", u4_dpi);
++        MU(UP, "getInternetReachability", "()I", u4_int, 0);      /* not reachable */
++        MU(UP, "getScreenOrientationAngle", "()I", u4_int, 0);
++        MU(UP, "getDeviceOrientation", "()I", u4_int, 3);         /* landscape left */
++        MU(UP, "getOrientation", "()I", u4_int, 0);               /* landscape */
++        MU(UP, "getScreenTimeout", "()I", u4_int, 60);
++        MU(UP, "getNumCameras", "()I", u4_int, 0);
++    }
 +    CLS("com/unity3d/player/PlayerPrefs", NULL);
 +    {
 +        const char *PP = "com/unity3d/player/PlayerPrefs";
