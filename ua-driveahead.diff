@@ -32,10 +32,10 @@ index 19f400c..80a7d63 100644
      CLS("android/content/pm/PackageItemInfo", NULL);
      CLS("android/content/pm/ApplicationInfo", "android/content/pm/PackageItemInfo");
 diff --git a/runtime/jni/up_services.c b/runtime/jni/up_services.c
-index 5f15988..4f8f8fd 100644
+index 5f15988..c47d36a 100644
 --- a/runtime/jni/up_services.c
 +++ b/runtime/jni/up_services.c
-@@ -714,8 +714,203 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
+@@ -714,8 +714,239 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
      return 1;
  }
  
@@ -219,8 +219,44 @@ index 5f15988..4f8f8fd 100644
 +    return 1;
 +}
 +
++/* Google's consent SDK with no Google: builders chain, the update succeeds, no form is ever needed */
++static void da_ump_ok(void *p)
++{
++    fj_push_frame();
++    fj_call(p, "onConsentInfoUpdateSuccess", "()V");
++    fj_pop_frame();
++    fj_release(p);
++}
++static void da_ump_dismiss(void *p)
++{
++    fj_push_frame();
++    fj_call(p, "onConsentFormDismissed", "(Lcom/google/android/ump/FormError;)V", (jobject)NULL);
++    fj_pop_frame();
++    fj_release(p);
++}
++static int da_ump_any(JNIEnv *env, jobject self, const char *name, const char *sig, const jvalue *a, jvalue *r)
++{
++    if (!strcmp(name, "requestConsentInfoUpdate") && a[2].l)
++        looper_post(&L_ui, da_ump_ok, fj_global(a[2].l), NULL, 0);
++    else if (!strcmp(name, "loadAndShowConsentFormIfRequired") || !strcmp(name, "showPrivacyOptionsForm")) {
++        jobject l = last_obj_arg(sig, a);
++        if (l) looper_post(&L_ui, da_ump_dismiss, fj_global(l), NULL, 0);
++    }
++    const char *ret = strchr(sig, ')');
++    if (ret && ret[1] == 'L') {
++        if (!strcmp(name, "build")) r->l = fj_new_by_name("com/google/android/ump/Built", NULL, NULL);
++        else if (!strncmp(name, "set", 3) || !strncmp(name, "add", 3)) r->l = self;
++    }
++    return 1;
++}
++
  void up_services_register(void)
  {
++    static const char *ump[] = { "com/google/android/ump/ConsentRequestParameters$Builder",
++        "com/google/android/ump/ConsentDebugSettings$Builder", "com/google/android/ump/ConsentInformation",
++        "com/google/android/ump/UserMessagingPlatform" };
++    CLS("com/google/android/ump/Built", NULL);
++    for (int i = 0; i < 4; i++) { CLS(ump[i], NULL); fj_class_catchall(ump[i], da_ump_any); }
 +    CLS(ADB, NULL); CLS(AD, NULL);
 +    fj_class_catchall(ADB, da_dlg_any);
 +    fj_class_catchall(AD, da_dlg_any);
