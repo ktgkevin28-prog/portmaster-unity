@@ -1,5 +1,5 @@
 diff --git a/runtime/jni/unityplayer.c b/runtime/jni/unityplayer.c
-index 62f6e6e..3e48cbd 100644
+index 62f6e6e..45767bc 100644
 --- a/runtime/jni/unityplayer.c
 +++ b/runtime/jni/unityplayer.c
 @@ -27,6 +27,12 @@
@@ -54,7 +54,7 @@ index 62f6e6e..3e48cbd 100644
  
  /* UnityPlayer.f() */
  static void try_resume(void)
-@@ -483,11 +499,183 @@ void up_focus(int has_focus)
+@@ -483,11 +499,191 @@ void up_focus(int has_focus)
  
  struct gfx_ctx { sem_t sem; jobject surface; int wait; };
  
@@ -175,7 +175,7 @@ index 62f6e6e..3e48cbd 100644
 +static void u4_probe(unsigned long frame)
 +{
 +    if (!getenv("UA_U4_PROBE") || !so_dlopen || !so_dlsym || frame % 300) return;
-+    if (frame == 900 || frame == 1500) u4_dump_threads();
++    if (getenv("UA_U4_THREADS") && (frame == 900 || frame == 1500)) u4_dump_threads();
 +    void *h = so_dlopen("libmono.so", 2);
 +    if (!h) return;
 +    void *(*image_loaded)(const char *) = so_dlsym(h, "mono_image_loaded");
@@ -228,6 +228,14 @@ index 62f6e6e..3e48cbd 100644
 +    if (have_native("unityAndroidInit")) {
 +        jvalue d = fj_l(fj_new_by_name("android/view/Display", NULL, NULL));
 +        up_native("nativeSetDefaultDisplay", "(Landroid/view/Display;)V", &d);
++        /* UnityPlayer's constructor: new PlayerPrefs(sharedPreferences), which calls InitPlayerPrefs */
++        static int pp_done;
++        void *pp = fj_native("com/unity3d/player/PlayerPrefs", "InitPlayerPrefs", "()V");
++        if (pp && !pp_done) {
++            pp_done = 1;
++            ((void (*)(JNIEnv *, jobject))pp)(fj_env(), fj_global(fj_new_by_name("com/unity3d/player/PlayerPrefs", NULL, NULL)));
++        }
++        up_log("u4: PlayerPrefs %s", pp ? "initialised" : "native not registered");
 +        u4_egl_init();
 +        up_native("nativeRecreateGfxState", "()V", NULL);
 +        /* onSurfaceChanged: before unityAndroidInit, nativeResize loads and lays out the splash;
@@ -239,7 +247,7 @@ index 62f6e6e..3e48cbd 100644
      if (c->wait) sem_post(&c->sem);
      else free(c);
  }
-@@ -511,6 +699,7 @@ void up_set_surface(void *native_window)
+@@ -511,6 +707,7 @@ void up_set_surface(void *native_window)
      if (!g_main_started) return;
      if (native_window) {
          fj_set_data(g_surface, native_window, NULL);
@@ -247,9 +255,77 @@ index 62f6e6e..3e48cbd 100644
          up_log("surface %p -> nativeRecreateGfxState(0, surface)", native_window);
          surface_changed();
      } else {
-@@ -1053,3 +1242,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
+@@ -1053,3 +1250,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
      return g_tap(&r);
  }
  void up_finish(const char *why) { up_request_finish(why); }
 +
 +static int g_u4_skip_resume(void) { return have_native("unityAndroidInit") && !g_u4_ready; }
+diff --git a/runtime/jni/up_android.c b/runtime/jni/up_android.c
+index 511219b..d450963 100644
+--- a/runtime/jni/up_android.c
++++ b/runtime/jni/up_android.c
+@@ -362,6 +362,39 @@ H(ed_clear)
+ }
+ H(ed_commit)   { prefs *p = PREFS(self); pthread_mutex_lock(&p->mu); prefs_save(p); pthread_mutex_unlock(&p->mu); return fj_z(JNI_TRUE); }
+ 
++/* ---- Unity 4.x com.unity3d.player.PlayerPrefs: the Java object native code calls --------- */
++#define U4P prefs *p = prefs_get(UPC.package_name); pthread_mutex_lock(&p->mu)
++H(u4p_setString) { U4P; pref *e = pref_set(p, jstr(a[0]), 's'); e->s = strdup(jstr(a[1])); pthread_mutex_unlock(&p->mu); return fj_z(JNI_TRUE); }
++H(u4p_setInt)    { U4P; pref_set(p, jstr(a[0]), 'i')->i = a[1].i; pthread_mutex_unlock(&p->mu); return fj_z(JNI_TRUE); }
++H(u4p_setFloat)  { U4P; pref_set(p, jstr(a[0]), 'f')->f = a[1].f; pthread_mutex_unlock(&p->mu); return fj_z(JNI_TRUE); }
++H(u4p_getString)
++{
++    U4P; pref *e = pref_find(p, jstr(a[0])); jvalue r = fj_l(a[1].l);
++    if (e && e->type == 's') r = fj_l(fj_string(e->s ? e->s : ""));
++    pthread_mutex_unlock(&p->mu); return r;
++}
++H(u4p_getInt)    { U4P; pref *e = pref_find(p, jstr(a[0])); jvalue r = a[1]; if (e && e->type == 'i') r = fj_i((jint)e->i); pthread_mutex_unlock(&p->mu); return r; }
++H(u4p_getFloat)  { U4P; pref *e = pref_find(p, jstr(a[0])); jvalue r = a[1]; if (e && e->type == 'f') r = fj_f(e->f); pthread_mutex_unlock(&p->mu); return r; }
++H(u4p_hasKey)    { U4P; int r = pref_find(p, jstr(a[0])) != NULL; pthread_mutex_unlock(&p->mu); return fj_z(r); }
++H(u4p_deleteKey)
++{
++    U4P;
++    for (pref **pp = &p->head; *pp; pp = &(*pp)->next)
++        if (!strcmp((*pp)->key, jstr(a[0]))) { pref *e = *pp; *pp = e->next; free(e->key); free(e->s); free(e); break; }
++    pthread_mutex_unlock(&p->mu); jvalue r; r.j = 0; return r;
++}
++H(u4p_deleteAll)
++{
++    U4P;
++    for (pref *e = p->head, *n; e; e = n) { n = e->next; free(e->key); free(e->s); free(e); }
++    p->head = NULL;
++    pthread_mutex_unlock(&p->mu); jvalue r; r.j = 0; return r;
++}
++H(u4p_sync)      { U4P; prefs_save(p); pthread_mutex_unlock(&p->mu); jvalue r; r.j = 0; return r; }
++H(u4_iso3lang)   { return fj_l(fj_string("eng")); }
++H(u4_iso3ctry)   { return fj_l(fj_string("USA")); }
++H(u4_deviceid)   { return fj_l(fj_string("0000000000000000")); }
++
+ /* ---- Context / Activity ------------------------------------------------------------------ */
+ H(ctx_getFilesDir)       { return fj_l(up_make_file(UPC.files_dir)); }
+ H(ctx_getCacheDir)       { return fj_l(up_make_file(UPC.cache_dir)); }
+@@ -1780,6 +1813,23 @@ void up_android_register(void)
+     /* misc framework */
+     M("java/util/Locale", "getLanguage", "()Ljava/lang/String;", loc_lang);
+     M("java/util/Locale", "getCountry", "()Ljava/lang/String;", loc_country);
++    M("java/util/Locale", "getISO3Language", "()Ljava/lang/String;", u4_iso3lang);
++    M("java/util/Locale", "getISO3Country", "()Ljava/lang/String;", u4_iso3ctry);
++    M("com/unity3d/player/UnityPlayer", "getDeviceUniqueIdentifier", "()Ljava/lang/String;", u4_deviceid);
++    CLS("com/unity3d/player/PlayerPrefs", NULL);
++    {
++        const char *PP = "com/unity3d/player/PlayerPrefs";
++        M(PP, "SetString", "(Ljava/lang/String;Ljava/lang/String;)Z", u4p_setString);
++        M(PP, "SetInt", "(Ljava/lang/String;I)Z", u4p_setInt);
++        M(PP, "SetFloat", "(Ljava/lang/String;F)Z", u4p_setFloat);
++        M(PP, "GetString", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", u4p_getString);
++        M(PP, "GetInt", "(Ljava/lang/String;I)I", u4p_getInt);
++        M(PP, "GetFloat", "(Ljava/lang/String;F)F", u4p_getFloat);
++        M(PP, "HasKey", "(Ljava/lang/String;)Z", u4p_hasKey);
++        M(PP, "Sync", "()V", u4p_sync);
++        M(PP, "DeleteKey", "(Ljava/lang/String;)V", u4p_deleteKey);
++        M(PP, "DeleteAll", "()V", u4p_deleteAll);
++    }
+     M("java/util/Locale", "toString", "()Ljava/lang/String;", loc_str);
+     M("java/util/Locale", "toLanguageTag", "()Ljava/lang/String;", loc_tag);
+     SMU("java/util/Locale", "getDefault", "()Ljava/util/Locale;", h_obj, &g_locale);
