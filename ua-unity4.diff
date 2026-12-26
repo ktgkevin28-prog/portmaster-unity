@@ -1,8 +1,21 @@
 diff --git a/runtime/jni/unityplayer.c b/runtime/jni/unityplayer.c
-index 62f6e6e..2552f18 100644
+index 62f6e6e..3e48cbd 100644
 --- a/runtime/jni/unityplayer.c
 +++ b/runtime/jni/unityplayer.c
-@@ -326,6 +326,11 @@ static void main_msg(void *arg)
+@@ -27,6 +27,12 @@
+  *   2022.3 constructor     : nativeGetNoWindowMode()
+  */
+ #define _GNU_SOURCE
++#include <signal.h>
++#include <ucontext.h>
++#include <dirent.h>
++#include <fcntl.h>
++#include <unistd.h>
++#include <sys/syscall.h>
+ #include "up_internal.h"
+ 
+ #include <errno.h>
+@@ -326,6 +332,11 @@ static void main_msg(void *arg)
  
  static void post_msg(int m) { looper_post(&L_main, main_msg, (void *)(intptr_t)m, NULL, 0); }
  
@@ -14,7 +27,7 @@ index 62f6e6e..2552f18 100644
  static void *unity_main(void *arg)
  {
      (void)arg;
-@@ -343,12 +348,16 @@ static void *unity_main(void *arg)
+@@ -343,12 +354,16 @@ static void *unity_main(void *arg)
          /* idle handler */
          up_run_gl_jobs();
          if (S.m_resumed && S.m_surface && !up_is_finishing()) {   /* finishing: wait for PAUSE/QUIT below */
@@ -31,7 +44,7 @@ index 62f6e6e..2552f18 100644
              }
              if (UPC.on_frame) UPC.on_frame(UPC.user);
              continue;   /* NEXT_FRAME */
-@@ -384,7 +393,8 @@ void up_request_finish(const char *why)
+@@ -384,7 +399,8 @@ void up_request_finish(const char *why)
      else looper_post(&L_ui, ui_finish_job, NULL, NULL, 0);
  }
  
@@ -41,7 +54,7 @@ index 62f6e6e..2552f18 100644
  
  /* UnityPlayer.f() */
  static void try_resume(void)
-@@ -483,11 +493,119 @@ void up_focus(int has_focus)
+@@ -483,11 +499,183 @@ void up_focus(int has_focus)
  
  struct gfx_ctx { sem_t sem; jobject surface; int wait; };
  
@@ -93,12 +106,76 @@ index 62f6e6e..2552f18 100644
 +    if (!swap) swap = u4_egl("eglSwapBuffers");
 +    swap(g_u4_dpy, g_u4_surf);
 +}
++/* diagnosis: where every thread is (pc, lr, and return addresses found on its stack) */
++extern const char *so_module_at(const void *addr, uintptr_t *bias) __attribute__((weak));
++#ifdef __arm__
++static int g_u4_mem = -1;
++static void u4_addr(char *out, size_t cap, uintptr_t a)
++{
++    uintptr_t bias = 0;
++    const char *mod = so_module_at ? so_module_at((void *)a, &bias) : NULL;
++    if (!mod) return;
++    const char *base = strrchr(mod, '/');
++    size_t n = strlen(out);
++    snprintf(out + n, cap - n, " %s+0x%lx", base ? base + 1 : mod, (unsigned long)(a - bias));
++}
++static void u4_on_dump(int sig, siginfo_t *si, void *uc_)
++{
++    (void)sig; (void)si;
++    ucontext_t *uc = uc_;
++    char line[900];
++    uintptr_t pc = uc->uc_mcontext.arm_pc, lr = uc->uc_mcontext.arm_lr, sp = uc->uc_mcontext.arm_sp;
++    int n = snprintf(line, sizeof line, "[threads] tid %ld pc %lx lr %lx |", (long)syscall(SYS_gettid),
++                     (unsigned long)pc, (unsigned long)lr);
++    u4_addr(line, sizeof line, pc);
++    u4_addr(line, sizeof line, lr);
++    uint32_t stack[768];
++    ssize_t got = pread64(g_u4_mem, stack, sizeof stack, (off64_t)sp);
++    int found = 0;
++    for (ssize_t i = 0; i < got / 4 && found < 14; i++) {
++        size_t before = strlen(line);
++        u4_addr(line, sizeof line, stack[i]);
++        if (strlen(line) != before) found++;
++    }
++    n = strlen(line);
++    line[n++] = '\n';
++    if (write(2, line, n) < 0) return;
++}
++static void u4_dump_threads(void)
++{
++    struct sigaction sa, old;
++    memset(&sa, 0, sizeof sa);
++    sa.sa_sigaction = u4_on_dump;
++    sa.sa_flags = SA_SIGINFO | SA_RESTART;
++    int sig = SIGRTMIN + 7;
++    if (g_u4_mem < 0) g_u4_mem = open("/proc/self/mem", O_RDONLY);
++    sigaction(sig, &sa, &old);
++    DIR *d = opendir("/proc/self/task");
++    if (!d) return;
++    struct dirent *e;
++    while ((e = readdir(d))) {
++        long tid = atol(e->d_name);
++        if (tid <= 0) continue;
++        char path[64], st[256] = "";
++        snprintf(path, sizeof path, "/proc/self/task/%ld/stat", tid);
++        FILE *f = fopen(path, "r");
++        if (f) { if (!fgets(st, sizeof st, f)) st[0] = 0; fclose(f); }
++        up_log("threads: %.90s", st);
++        if (tid != (long)syscall(SYS_gettid)) syscall(SYS_tgkill, getpid(), tid, sig);
++        usleep(30000);
++    }
++    closedir(d);
++}
++#else
++static void u4_dump_threads(void) {}
++#endif
 +/* diagnosis (UA_U4_PROBE): ask Mono every 300 frames what the game's clock and scene are */
 +extern void *so_dlopen(const char *filename, int bionic_flags) __attribute__((weak));
 +extern void *so_dlsym(void *handle, const char *symbol) __attribute__((weak));
 +static void u4_probe(unsigned long frame)
 +{
 +    if (!getenv("UA_U4_PROBE") || !so_dlopen || !so_dlsym || frame % 300) return;
++    if (frame == 900 || frame == 1500) u4_dump_threads();
 +    void *h = so_dlopen("libmono.so", 2);
 +    if (!h) return;
 +    void *(*image_loaded)(const char *) = so_dlsym(h, "mono_image_loaded");
@@ -162,7 +239,7 @@ index 62f6e6e..2552f18 100644
      if (c->wait) sem_post(&c->sem);
      else free(c);
  }
-@@ -511,6 +629,7 @@ void up_set_surface(void *native_window)
+@@ -511,6 +699,7 @@ void up_set_surface(void *native_window)
      if (!g_main_started) return;
      if (native_window) {
          fj_set_data(g_surface, native_window, NULL);
@@ -170,7 +247,7 @@ index 62f6e6e..2552f18 100644
          up_log("surface %p -> nativeRecreateGfxState(0, surface)", native_window);
          surface_changed();
      } else {
-@@ -1053,3 +1172,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
+@@ -1053,3 +1242,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
      return g_tap(&r);
  }
  void up_finish(const char *why) { up_request_finish(why); }
