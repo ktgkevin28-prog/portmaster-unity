@@ -19,21 +19,22 @@ jobs:
         run: |
           cat > /tmp/ua-unity4.diff <<'DIFF_END'
           diff --git a/runtime/jni/unityplayer.c b/runtime/jni/unityplayer.c
-          index 62f6e6e..b737b9a 100644
+          index 62f6e6e..2552f18 100644
           --- a/runtime/jni/unityplayer.c
           +++ b/runtime/jni/unityplayer.c
-          @@ -326,6 +326,10 @@ static void main_msg(void *arg)
+          @@ -326,6 +326,11 @@ static void main_msg(void *arg)
            
            static void post_msg(int m) { looper_post(&L_main, main_msg, (void *)(intptr_t)m, NULL, 0); }
            
           +static int g_u4_ready;
           +static void u4_init(void);
           +static void u4_swap(void);
+          +static void u4_probe(unsigned long frame);
           +static void *g_u4_window;
            static void *unity_main(void *arg)
            {
                (void)arg;
-          @@ -343,12 +347,15 @@ static void *unity_main(void *arg)
+          @@ -343,12 +348,16 @@ static void *unity_main(void *arg)
                    /* idle handler */
                    up_run_gl_jobs();
                    if (S.m_resumed && S.m_surface && !up_is_finishing()) {   /* finishing: wait for PAUSE/QUIT below */
@@ -46,10 +47,11 @@ jobs:
                            if (fj_tracing() || frames <= 3) up_log("nativeRender #%lu -> %d", frames, r.z);
                            if (!r.z) up_request_finish("nativeRender returned false");
           +                u4_swap();
+          +                if (g_u4_ready) u4_probe(frames);
                        }
                        if (UPC.on_frame) UPC.on_frame(UPC.user);
                        continue;   /* NEXT_FRAME */
-          @@ -384,7 +391,8 @@ void up_request_finish(const char *why)
+          @@ -384,7 +393,8 @@ void up_request_finish(const char *why)
                else looper_post(&L_ui, ui_finish_job, NULL, NULL, 0);
            }
            
@@ -59,7 +61,7 @@ jobs:
            
            /* UnityPlayer.f() */
            static void try_resume(void)
-          @@ -483,11 +491,88 @@ void up_focus(int has_focus)
+          @@ -483,11 +493,119 @@ void up_focus(int has_focus)
            
            struct gfx_ctx { sem_t sem; jobject surface; int wait; };
            
@@ -111,6 +113,37 @@ jobs:
           +    if (!swap) swap = u4_egl("eglSwapBuffers");
           +    swap(g_u4_dpy, g_u4_surf);
           +}
+          +/* diagnosis (UA_U4_PROBE): ask Mono every 300 frames what the game's clock and scene are */
+          +extern void *so_dlopen(const char *filename, int bionic_flags) __attribute__((weak));
+          +extern void *so_dlsym(void *handle, const char *symbol) __attribute__((weak));
+          +static void u4_probe(unsigned long frame)
+          +{
+          +    if (!getenv("UA_U4_PROBE") || !so_dlopen || !so_dlsym || frame % 300) return;
+          +    void *h = so_dlopen("libmono.so", 2);
+          +    if (!h) return;
+          +    void *(*image_loaded)(const char *) = so_dlsym(h, "mono_image_loaded");
+          +    void *(*class_from_name)(void *, const char *, const char *) = so_dlsym(h, "mono_class_from_name");
+          +    void *(*get_method)(void *, const char *, int) = so_dlsym(h, "mono_class_get_method_from_name");
+          +    void *(*invoke)(void *, void *, void **, void **) = so_dlsym(h, "mono_runtime_invoke");
+          +    void *(*unbox)(void *) = so_dlsym(h, "mono_object_unbox");
+          +    char *(*to_utf8)(void *) = so_dlsym(h, "mono_string_to_utf8");
+          +    if (!image_loaded || !class_from_name || !get_method || !invoke || !unbox || !to_utf8) return;
+          +    void *img = image_loaded("UnityEngine");
+          +    if (!img) { up_log("probe: no UnityEngine image"); return; }
+          +    void *time = class_from_name(img, "UnityEngine", "Time");
+          +    void *app = class_from_name(img, "UnityEngine", "Application");
+          +    static const char *const names[] = { "get_time", "get_realtimeSinceStartup", "get_deltaTime", "get_timeScale" };
+          +    float v[4] = { -1, -1, -1, -1 };
+          +    for (int i = 0; i < 4; i++) {
+          +        void *m = time ? get_method(time, names[i], 0) : NULL, *exc = NULL;
+          +        void *o = m ? invoke(m, NULL, NULL, &exc) : NULL;
+          +        if (o && !exc) memcpy(&v[i], unbox(o), sizeof v[i]);
+          +    }
+          +    void *m = app ? get_method(app, "get_loadedLevelName", 0) : NULL, *exc = NULL;
+          +    void *name = m ? invoke(m, NULL, NULL, &exc) : NULL;
+          +    up_log("probe: frame %lu time %.2f realtime %.2f delta %.4f timeScale %.2f level %s", frame,
+          +           v[0], v[1], v[2], v[3], name && !exc ? to_utf8(name) : "?");
+          +}
           +static void u4_init(void)
           +{
           +    char lib[1024];
@@ -149,7 +182,7 @@ jobs:
                if (c->wait) sem_post(&c->sem);
                else free(c);
            }
-          @@ -511,6 +596,7 @@ void up_set_surface(void *native_window)
+          @@ -511,6 +629,7 @@ void up_set_surface(void *native_window)
                if (!g_main_started) return;
                if (native_window) {
                    fj_set_data(g_surface, native_window, NULL);
@@ -157,7 +190,7 @@ jobs:
                    up_log("surface %p -> nativeRecreateGfxState(0, surface)", native_window);
                    surface_changed();
                } else {
-          @@ -1053,3 +1139,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
+          @@ -1053,3 +1172,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
                return g_tap(&r);
            }
            void up_finish(const char *why) { up_request_finish(why); }
