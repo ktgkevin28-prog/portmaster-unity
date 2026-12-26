@@ -32,10 +32,10 @@ index 19f400c..80a7d63 100644
      CLS("android/content/pm/PackageItemInfo", NULL);
      CLS("android/content/pm/ApplicationInfo", "android/content/pm/PackageItemInfo");
 diff --git a/runtime/jni/up_services.c b/runtime/jni/up_services.c
-index 5f15988..54c76e4 100644
+index 5f15988..4f8f8fd 100644
 --- a/runtime/jni/up_services.c
 +++ b/runtime/jni/up_services.c
-@@ -714,8 +714,160 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
+@@ -714,8 +714,203 @@ static int ek_games_any(JNIEnv *env, jobject self, const char *name, const char
      return 1;
  }
  
@@ -179,8 +179,51 @@ index 5f15988..54c76e4 100644
 +    M(FO "$Builder", "build", "()L" FO ";", da_fb_options);
 +}
 +
++/* The game's native Terms dialog cannot be drawn here. DA_ACCEPT_TOS=1 (set by the player after reading the
++ * Terms and Privacy Policy) presses its OK; without it the dialog stays unanswered. */
++#define ADB "android/app/AlertDialog$Builder"
++#define AD  "android/app/AlertDialog"
++static jobject g_dlg_ok;
++static int g_dlg_terms;
++static void da_dlg_cb(void *p)
++{
++    jobject dlg = fj_new_by_name(AD, NULL, NULL);
++    fj_push_frame();
++    fj_call(p, "onClick", "(Landroid/content/DialogInterface;I)V", dlg, -1);
++    fj_pop_frame();
++    fj_release(p);
++}
++static int da_dlg_any(JNIEnv *env, jobject self, const char *name, const char *sig, const jvalue *a, jvalue *r)
++{
++    if (!strcmp(name, "setTitle")) {
++        const char *t = fj_cstr(a[0].l);
++        g_dlg_terms = t && !strcmp(t, "Welcome driver!");
++    } else if (!strcmp(name, "setPositiveButton")) {
++        if (g_dlg_ok) fj_release(g_dlg_ok);
++        g_dlg_ok = a[1].l ? fj_global(a[1].l) : NULL;
++    } else if (!strcmp(name, "show") && g_dlg_terms && g_dlg_ok) {
++        const char *ok = getenv("DA_ACCEPT_TOS");
++        if (ok && !strcmp(ok, "1")) {
++            up_log("Terms dialog: OK pressed (DA_ACCEPT_TOS=1)");
++            looper_post(&L_ui, da_dlg_cb, g_dlg_ok, NULL, 0);
++            g_dlg_ok = NULL;
++        } else up_log("Terms dialog is waiting: read the Terms, then set DA_ACCEPT_TOS=1 in port.env");
++        g_dlg_terms = 0;
++    }
++    char c = strchr(sig, ')') ? strchr(sig, ')')[1] : 'V';
++    if (c == 'L') {
++        if (!strcmp(name, "create")) r->l = fj_new_by_name(AD, NULL, NULL);
++        else if (!strncmp(name, "set", 3)) r->l = self;
++        else r->l = fj_new_by_name(AD, NULL, NULL);   /* getWindow(), getDecorView(): inert */
++    }
++    return 1;
++}
++
  void up_services_register(void)
  {
++    CLS(ADB, NULL); CLS(AD, NULL);
++    fj_class_catchall(ADB, da_dlg_any);
++    fj_class_catchall(AD, da_dlg_any);
 +    da_firebase();
 +    CLS(REG, NULL);
 +    SM(REG, "getInstance", "()L" REG ";", da_registrar);
