@@ -1,5 +1,159 @@
+diff --git a/runtime/host/pointer.c b/runtime/host/pointer.c
+index cefba64..97c99b3 100644
+--- a/runtime/host/pointer.c
++++ b/runtime/host/pointer.c
+@@ -182,6 +182,76 @@ static void build_cursor(int s)
+         }
+ }
+ 
++/* ---- gamepad mode on a touch-only game (UA_PADTOUCH, while pointer mode is toggled off) -------
++ * UA_PADTOUCH=<control>:tap@<x>/<y>,<control>:swipe@<x>/<y>/<x2>/<y2>,...  (fractions of the screen)
++ * control: a pad button, up/down/left/right (d-pad or left stick), rup/rdown/rleft/rright.
++ * One finger: a new gesture ends the one still running. */
++static struct { int key, dir, swipe; float x, y, x2, y2; } pad_touch[24];
++static int npad_touch, gest = -1, axis_was[MAX_SLOTS];
++static double gest_t;
++#define TAP_S 0.06
++#define SWIPE_S 0.10
++static void gest_send(int action, double k)
++{
++    float x = (float)((pad_touch[gest].x + (pad_touch[gest].x2 - pad_touch[gest].x) * k) * (P.width - 1));
++    float y = (float)((pad_touch[gest].y + (pad_touch[gest].y2 - pad_touch[gest].y) * k) * (P.height - 1));
++    up_inject_touch(action, 1, NULL, &x, &y);
++}
++static void gest_end(void)
++{
++    if (gest < 0) return;
++    gest_send(UP_ACTION_UP, 1.0);
++    gest = -1;
++}
++static void gest_start(int i)
++{
++    gest_end();
++    gest = i; gest_t = now_s();
++    gest_send(UP_ACTION_DOWN, 0.0);
++}
++static void gest_tick(void)
++{
++    if (gest < 0) return;
++    double len = pad_touch[gest].swipe ? SWIPE_S : TAP_S, k = (now_s() - gest_t) / len;
++    if (k >= 1.0) gest_end();
++    else if (pad_touch[gest].swipe) gest_send(UP_ACTION_MOVE, k);
++}
++static void parse_padtouch(const char *spec)
++{
++    static const char *const dirs[] = { "up", "down", "left", "right", "rup", "rdown", "rleft", "rright" };
++    char buf[1024], *save;
++    snprintf(buf, sizeof buf, "%s", spec);
++    for (char *t = strtok_r(buf, ", ", &save); t && npad_touch < 24; t = strtok_r(NULL, ", ", &save))
++    {
++        char *c = strchr(t, ':');
++        if (!c) continue;
++        *c++ = 0;
++        int key = pad_button(t), dir = 0;
++        for (int i = 0; !key && i < 8; i++) if (!strcasecmp(t, dirs[i])) dir = i + 1;
++        float x, y, x2, y2;
++        int swipe = sscanf(c, "swipe@%f/%f/%f/%f", &x, &y, &x2, &y2) == 4;
++        if (!swipe && sscanf(c, "tap@%f/%f", &x, &y) == 2) { x2 = x; y2 = y; }
++        else if (!swipe) { fprintf(stderr, "[input] UA_PADTOUCH: %s: want tap@x/y or swipe@x/y/x2/y2\n", t); continue; }
++        if (!key && !dir) { fprintf(stderr, "[input] UA_PADTOUCH: unknown control %s\n", t); continue; }
++        pad_touch[npad_touch].key = key; pad_touch[npad_touch].dir = dir; pad_touch[npad_touch].swipe = swipe;
++        pad_touch[npad_touch].x = x; pad_touch[npad_touch].y = y; pad_touch[npad_touch].x2 = x2; pad_touch[npad_touch].y2 = y2;
++        npad_touch++;
++    }
++    fprintf(stderr, "[input] gamepad mode: %d controls make touches\n", npad_touch);
++}
++/* a direction starts its gesture when it goes past half way */
++static void padtouch_axes(int slot, float *v)
++{
++    float x = v[4] + v[0], y = v[5] + v[1];
++    int now = (y < -0.5f) | (y > 0.5f) << 1 | (x < -0.5f) << 2 | (x > 0.5f) << 3 |
++              (v[3] < -0.5f) << 4 | (v[3] > 0.5f) << 5 | (v[2] < -0.5f) << 6 | (v[2] > 0.5f) << 7;
++    int fresh = now & ~axis_was[slot];
++    axis_was[slot] = now;
++    for (int i = 0; i < npad_touch; i++)
++        if (pad_touch[i].dir && (fresh & 1 << (pad_touch[i].dir - 1))) { gest_start(i); break; }
++    for (int i = 0; i < 6; i++) v[i] = 0;
++}
++
+ /* ---- setup ------------------------------------------------------------------------------------ */
+ static void add_device(int id, const char *name, int sources)
+ {
+@@ -253,6 +323,7 @@ int pointer_init(int width, int height, int *next_id)
+     if (!e || !*e || !strcmp(e, "0")) return 0;
+     P.events = !strcasecmp(e, "touch") ? EV_TOUCH : EV_MOUSE;
+     P.on = 1;
++    if (P.events == EV_TOUCH && getenv("UA_PADTOUCH")) parse_padtouch(getenv("UA_PADTOUCH"));
+     const char *mv = getenv("UA_POINTER_MOVE") ? getenv("UA_POINTER_MOVE") : "lstick,dpad";
+     if (strstr(mv, "lstick")) P.move |= MV_LSTICK;
+     if (strstr(mv, "rstick")) P.move |= MV_RSTICK;
+@@ -332,6 +403,7 @@ static void set_buttons(int now_held)
+ static void set_on(int on)
+ {
+     if (on == P.on) return;
++    if (on) gest_end();
+     if (!on)
+     {
+         set_buttons(0);                         // what is held is let go, and the mouse leaves
+@@ -404,7 +476,12 @@ int pointer_key(int keycode, int down)
+         if (keymap[i].pad_key == keycode) { key_set(i, down); return 1; }
+     if (!P.events) return 0;
+     if (P.toggle_key && keycode == P.toggle_key) { if (down) set_on(!P.on); return 1; }
+-    if (!P.on) return 0;
++    if (!P.on)
++    {
++        for (int i = 0; i < npad_touch; i++)
++            if (pad_touch[i].key == keycode) { if (down) gest_start(i); return 1; }
++        return 0;
++    }
+     for (int i = 0; i < P.nbuttons; i++)
+         if (P.buttons[i].key == keycode)
+         {
+@@ -445,7 +522,7 @@ void pointer_axes(int slot, float *v)
+     keymap_hat(v);
+     if (!P.events) return;
+     stick[slot][0] = stick[slot][1] = hat[slot][0] = hat[slot][1] = scroll_y[slot] = 0;
+-    if (!P.on) return;
++    if (!P.on) { if (npad_touch) padtouch_axes(slot, v); return; }
+     if (P.move & MV_LSTICK) { stick[slot][0] += v[0]; stick[slot][1] += v[1]; v[0] = v[1] = 0; }
+     if (P.move & MV_RSTICK) { stick[slot][0] += v[2]; stick[slot][1] += v[3]; v[2] = v[3] = 0; }
+     if (P.move & MV_DPAD) { hat[slot][0] = v[4]; hat[slot][1] = v[5]; v[4] = v[5] = 0; }
+@@ -504,6 +581,7 @@ void pointer_frames(unsigned long presented)
+ 
+ void pointer_tick(void)
+ {
++    gest_tick();
+     if (!pointer_enabled()) return;
+     double t = now_s(), dt = t - t_last;
+     t_last = t;
+@@ -580,16 +658,21 @@ static int gl_es2;     // the context is GLES 2 (checked at the first draw)
+ static int gl_resolve(void)
+ {
+     if (gl_state) return gl_state > 0;
+-    void *h = dlopen("libGLESv2.so.2", RTLD_NOW | RTLD_GLOBAL);
+-    if (!h) h = dlopen("libGLESv2.so", RTLD_NOW | RTLD_GLOBAL);
++    /* Unity 4.x in a GLES 1.1 context (UA_U4_GLES=1): the calls must be libGLESv1_CM's */
++    const char *u4 = getenv("UA_U4_GLES");
++    int es1 = u4 && strcmp(u4, "2") != 0;
++    void *h = dlopen(es1 ? "libGLESv1_CM.so.1" : "libGLESv2.so.2", RTLD_NOW | (es1 ? RTLD_LOCAL : RTLD_GLOBAL));
++    if (!h) h = dlopen(es1 ? "libGLESv1_CM.so" : "libGLESv2.so", RTLD_NOW | (es1 ? RTLD_LOCAL : RTLD_GLOBAL));
+ #define G(n) (*(void **)&gl.n = h ? dlsym(h, "gl" #n) : NULL, gl.n != NULL)
+     int ok = G(Enable) & G(Disable) & G(IsEnabled) & G(Scissor) & G(ClearColor) & G(Clear) & G(GetIntegerv) &
+-             G(GetFloatv) & G(GetBooleanv) & G(ColorMask) & G(BindFramebuffer) & G(GetString);
++             G(GetFloatv) & G(GetBooleanv) & G(ColorMask) & G(GetString);
++    if (es1) ok &= h && (*(void **)&gl.BindFramebuffer = dlsym(h, "glBindFramebufferOES")) != NULL;
++    else ok &= G(BindFramebuffer);
+ #undef G
+     gl_state = ok ? 1 : -1;
+     if (!ok) { fprintf(stderr, "[input] pointer: no GLES functions, the cursor is not drawn\n"); return 0; }
+     const char *v = (const char *)gl.GetString(GL_VERSION);     // "OpenGL ES 3.2 ..."
+-    gl_es2 = v && strstr(v, "OpenGL ES 2") != NULL;
++    gl_es2 = es1 || (v && strstr(v, "OpenGL ES 2") != NULL);
+     return 1;
+ }
+ 
 diff --git a/runtime/jni/unityplayer.c b/runtime/jni/unityplayer.c
-index 62f6e6e..45767bc 100644
+index 62f6e6e..2ec8e50 100644
 --- a/runtime/jni/unityplayer.c
 +++ b/runtime/jni/unityplayer.c
 @@ -27,6 +27,12 @@
@@ -255,7 +409,47 @@ index 62f6e6e..45767bc 100644
          up_log("surface %p -> nativeRecreateGfxState(0, surface)", native_window);
          surface_changed();
      } else {
-@@ -1053,3 +1250,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
+@@ -988,9 +1185,39 @@ static int send_mouse(int device_id, int action, int buttons, float x, float y,
+     return r;
+ }
+ 
++/* Unity 4.x has no nativeInjectEvent: UnityPlayer.onTouchEvent queues nativeTouch(pointerId, x, y,
++ * action, eventTime, source) on the GL thread, one call per pointer */
++struct u4_touch { int id, action; float x, y; jlong time; };
++static void job_u4_touch(void *arg)
++{
++    struct u4_touch *t = arg;
++    if (g_u4_ready) {
++        jvalue a[6] = { fj_i(t->id), fj_f(t->x), fj_f(t->y), fj_i(t->action), fj_j(t->time), fj_i(UP_SOURCE_TOUCHSCREEN) };
++        up_native("nativeTouch", "(IFFIJI)V", a);
++        static int logged;
++        if (logged < 12) { logged++; up_log("u4: nativeTouch id %d action %d at %.0f,%.0f", t->id, t->action, t->x, t->y); }
++    }
++    free(t);
++}
++static int u4_send_touch(int action, int n, const int *ids, const float *x, const float *y)
++{
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    int act = action & 0xff, index = (action >> 8) & 0xff;
++    for (int i = 0; i < n; i++) {
++        struct u4_touch *t = malloc(sizeof *t);
++        if (!t) return 0;
++        *t = (struct u4_touch){ ids ? ids[i] : i, i == index ? act : 2 /* MOVE */, x[i], y[i],
++                                (jlong)ts.tv_sec * 1000 + ts.tv_nsec / 1000000 };
++        up_gl_post(job_u4_touch, t, NULL);
++    }
++    return 1;
++}
++
+ static int send_touch(int action, int n, const int *ids, const float *x, const float *y)
+ {
+     if (n > UP_MAX_POINTERS) n = UP_MAX_POINTERS;
++    if (have_native("unityAndroidInit")) return u4_send_touch(action, n, ids, x, y);
+     up_motion_ev *m = motion_new(action, UP_SOURCE_TOUCHSCREEN, 1);
+     m->n = n;
+     for (int i = 0; i < n; i++) {
+@@ -1053,3 +1280,5 @@ int up_inject_touch(int action, int n, const int *ids, const float *x, const flo
      return g_tap(&r);
  }
  void up_finish(const char *why) { up_request_finish(why); }
