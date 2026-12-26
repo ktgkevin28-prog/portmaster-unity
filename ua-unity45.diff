@@ -1,0 +1,51 @@
+diff --git a/runtime/jni/unityplayer.c b/runtime/jni/unityplayer.c
+index ecd68c1..7780f13 100644
+--- a/runtime/jni/unityplayer.c
++++ b/runtime/jni/unityplayer.c
+@@ -400,7 +400,27 @@ void up_request_finish(const char *why)
+ }
+ 
+ static int g_u4_skip_resume(void);
+-static void job_native_resume(void *arg) { (void)arg; if (!g_u4_skip_resume()) up_native("nativeResume", "()V", NULL); }
++/* Unity 4.5 (no unityAndroidInit): Java's UnityPlayer.g() starts FMOD's AudioTrack device on resume.
++ * UA_U4_FMOD=1 does the same here; up_fmod_stop_all() already stops it on pause. */
++static void u4_fmod_start(void)
++{
++    static jobject dev;
++    const char *e = getenv("UA_U4_FMOD");
++    if (!e || strcmp(e, "1") || have_native("unityAndroidInit")) return;
++    JNIEnv *env = fj_env();
++    jclass fc = (*env)->FindClass(env, "org/fmod/FMODAudioDevice");
++    jmethodID start = fc ? (*env)->GetMethodID(env, fc, "start", "()V") : NULL;
++    if (!start) { up_log("u4: FMODAudioDevice not found"); return; }
++    if (!dev) dev = fj_global(fj_new_by_name("org/fmod/FMODAudioDevice", NULL, NULL));
++    (*env)->CallVoidMethod(env, dev, start);
++}
++static void job_native_resume(void *arg)
++{
++    (void)arg;
++    if (g_u4_skip_resume()) return;
++    up_native("nativeResume", "()V", NULL);
++    u4_fmod_start();
++}
+ 
+ /* UnityPlayer.f() */
+ static void try_resume(void)
+@@ -691,8 +711,15 @@ static void job_recreate_gfx(void *arg)
+          * unityAndroidPrepareGameLoop crashes without it */
+         jvalue z[4] = { fj_i(640), fj_i(480), fj_i(640), fj_i(480) };
+         up_native("nativeResize", "(IIII)V", z);
+-    } else
+-        up_native("nativeRecreateGfxState", "(ILandroid/view/Surface;)V", a);
++    } else {
++        /* Unity 4.5 registers (Surface) only: pass the surface itself. Adapting (int, Surface) by
++         * position hands it NULL, and UnityMain then waits forever for a window. */
++        const char *reg = fj_native_sig(UP_CLS, "nativeRecreateGfxState");
++        if (reg && !strcmp(reg, "(Landroid/view/Surface;)V"))
++            up_native("nativeRecreateGfxState", "(Landroid/view/Surface;)V", &a[1]);
++        else
++            up_native("nativeRecreateGfxState", "(ILandroid/view/Surface;)V", a);
++    }
+     if (c->wait) sem_post(&c->sem);
+     else free(c);
+ }
