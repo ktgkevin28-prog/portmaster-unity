@@ -222,3 +222,21 @@ index a294b9a..560afaa 100644
      M(UP_CLS, "stopActivityIndicator", "()V", h_void);
      MU(UP_CLS, "setBackButtonLeavesApp", "(Z)V", up_logged, "setBackButtonLeavesApp");
      M(UP_CLS, "runOnUiThread", "(Ljava/lang/Runnable;)V", act_runOnUiThread);
+diff --git a/runtime/jni/up_input.c b/runtime/jni/up_input.c
+index 2eee649..3622e43 100644
+--- a/runtime/jni/up_input.c
++++ b/runtime/jni/up_input.c
+@@ -476,6 +476,13 @@ static void *fmod_thread(void *p)
+     JavaVM *vm = fj_vm();
+     JNIEnv *env;
+     (*vm)->AttachCurrentThread(vm, &env, NULL);
++    /* Unity 4.5 starts the device at resume, before FMOD is up: the queries answer -1 then. The Java
++     * run() loop waits for isInitialized() before asking for the format; do the same. */
++    const char *u4 = getenv("UA_U4_FMOD");
++    while (u4 && !strcmp(u4, "1") && d->running && fmod_info(d->self, 0) <= 0) {
++        struct timespec ts = { 0, 10000000 };
++        nanosleep(&ts, NULL);
++    }
+     int rate = fmod_info(d->self, 0), block = fmod_info(d->self, 1), nblocks = fmod_info(d->self, 2);
+     up_log("FMODAudioDevice: rate %d, block %d frames x %d", rate, block, nblocks);
+     if (rate <= 0) rate = UPC.audio_sample_rate;
