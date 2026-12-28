@@ -881,6 +881,27 @@ jobs:
           DIFF_END
           git apply /tmp/ua-unity45.diff
 
+      - name: Opsi sembunyikan gamepad dari game
+        run: |
+          cat > /tmp/ua-hidepad.diff <<'DIFF_END'
+          diff --git a/runtime/host/input.c b/runtime/host/input.c
+          index f6fff16..2cc5714 100644
+          --- a/runtime/host/input.c
+          +++ b/runtime/host/input.c
+          @@ -166,7 +166,9 @@ static void pad_open(int index)
+                   d.flat[i] = all[i] == UP_AXIS_HAT_X || all[i] == UP_AXIS_HAT_Y || trig ? 0.f : 0.06f;
+                   d.fuzz[i] = 0.004f;
+               }
+          -    up_add_input_device(&d);
+          +    /* UA_PAD_HIDDEN=1: keep the pad for UA_PADHOLD and the cursor, but don't show it to the game */
+          +    if (!getenv("UA_PAD_HIDDEN")) up_add_input_device(&d);
+          +    else fprintf(stderr, "[input] pad hidden from the game\n");
+               // a mapping without a left stick (a d-pad-only handheld): UA_DPAD_STICK=auto gives it one
+               // (SDL_GameControllerHasAxis is SDL 2.0.14+; a binding of the axis says the same in every SDL 2)
+               int lstick = SDL_GameControllerGetBindForAxis(gc, SDL_CONTROLLER_AXIS_LEFTX).bindType != SDL_CONTROLLER_BINDTYPE_NONE &&
+          DIFF_END
+          git apply /tmp/ua-hidepad.diff
+
       - name: Build runtime armhf (Docker)
         run: ARCH=armhf sh runtime/build.sh
 
