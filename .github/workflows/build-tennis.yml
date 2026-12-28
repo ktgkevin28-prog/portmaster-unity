@@ -1,0 +1,26 @@
+name: Build Tennis in the Face port (arm64)
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (Ubuntu 20.04, arm64)
+        run: |
+          set -e
+          unzip -q -o tennis-port-source.zip -d work
+          docker run --rm -v "$PWD/work":/w -w /w arm64v8/ubuntu:20.04 bash -c 'apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential libsdl2-dev && make CC=gcc'
+      - name: Bungkus zip
+        run: |
+          set -e
+          cd work
+          cp out/tennishost package/tennisintheface/
+          cp -r out/lib package/tennisintheface/lib
+          chmod +x package/*.sh package/tennisintheface/tennishost
+          cd package && zip -qr "$GITHUB_WORKSPACE/tennisintheface.zip" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tennisintheface-port
+          path: tennisintheface.zip
